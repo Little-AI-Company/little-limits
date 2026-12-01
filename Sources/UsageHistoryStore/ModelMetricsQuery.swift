@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 import UsageHistory
 
 public struct MetricRatio: Sendable, Equatable {
@@ -22,7 +23,20 @@ public struct MetricDistribution: Sendable, Equatable {
 
     public init?(_ values: [Double]) {
         guard !values.isEmpty else { return nil }
-        let sorted = values.sorted()
+        var sorted = values
+        sorted.sort()
+        self.init(sortedDoubles: sorted)
+    }
+
+    init(sampleCount: Int, mean: Double, median: Double, percentile90: Double) {
+        self.sampleCount = sampleCount
+        self.mean = mean
+        self.median = median
+        self.percentile90 = percentile90
+    }
+
+    init?(sortedDoubles sorted: [Double]) {
+        guard !sorted.isEmpty else { return nil }
         func percentile(_ fraction: Double) -> Double {
             let position = fraction * Double(sorted.count - 1)
             let lower = Int(position.rounded(.down))
@@ -30,7 +44,28 @@ public struct MetricDistribution: Sendable, Equatable {
             return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - Double(lower))
         }
         sampleCount = sorted.count
-        mean = sorted.reduce(0, +) / Double(sorted.count)
+        var sum = 0.0
+        for value in sorted { sum += value }
+        mean = sum / Double(sorted.count)
+        median = percentile(0.5)
+        percentile90 = percentile(0.9)
+    }
+
+    init?(integers values: [Int]) {
+        guard !values.isEmpty else { return nil }
+        var sorted = values
+        sorted.sort()
+        func percentile(_ fraction: Double) -> Double {
+            let position = fraction * Double(sorted.count - 1)
+            let lower = Int(position.rounded(.down))
+            let upper = min(lower + 1, sorted.count - 1)
+            let lowerValue = Double(sorted[lower])
+            return lowerValue + Double(sorted[upper] - sorted[lower]) * (position - Double(lower))
+        }
+        sampleCount = sorted.count
+        var sum: Int64 = 0
+        for value in sorted { sum &+= Int64(value) }
+        mean = Double(sum) / Double(sorted.count)
         median = percentile(0.5)
         percentile90 = percentile(0.9)
     }
@@ -82,154 +117,733 @@ public struct ModelMetricsReport: Sendable, Equatable {
 }
 
 public enum ModelMetricsQuery {
+    private static let cacheFormatVersion = 1
+
+    struct FetchResult: Sendable {
+        let report: ModelMetricsReport
+        let generation: Int64?
+        let needsCacheWrite: Bool
+    }
+
     public static func fetch(_ db: Database) throws -> ModelMetricsReport {
-        var responses: [ModelMetrics.ID: ResponseTotals] = [:]
-        for row in try Row.fetchAll(db, sql: """
-            SELECT provider, model, COUNT(*) AS responses, SUM(hasParallelToolCalls) AS parallel,
-                   SUM(CASE WHEN outputTokens IS NOT NULL AND thinkingTokens IS NOT NULL THEN outputTokens END) AS output,
-                   SUM(CASE WHEN outputTokens IS NOT NULL AND thinkingTokens IS NOT NULL THEN thinkingTokens END) AS thinking
-            FROM modelResponse GROUP BY provider, model
-            """) {
-            responses[try id(row)] = ResponseTotals(responses: row["responses"], parallel: row["parallel"],
-                                                output: row["output"] ?? 0, thinking: row["thinking"] ?? 0)
+        try fetchWithGeneration(db).report
+    }
+
+    static func fetchCached(_ db: Database) throws -> ModelMetricsReport? {
+        try readCacheRow(db)?.report
+    }
+
+    static func fetchWithGeneration(_ db: Database) throws -> FetchResult {
+        let cacheRow = try readCacheRow(db)
+        if let report = cacheRow?.report {
+            return FetchResult(report: report, generation: cacheRow?.generation, needsCacheWrite: false)
+        }
+        let report = try compute(db)
+        return FetchResult(report: report, generation: cacheRow?.generation, needsCacheWrite: cacheRow != nil)
+    }
+
+    static func encodeCache(_ report: ModelMetricsReport) throws -> Data {
+        try JSONEncoder().encode(CachedModelMetricsReport(report))
+    }
+
+    static func storeCache(_ data: Data, generation: Int64, in db: Database) throws {
+        try db.execute(
+            sql: """
+                UPDATE modelMetricsCache
+                SET cachedGeneration = ?, formatVersion = ?, report = ?
+                WHERE id = 1 AND generation = ?
+                """,
+            arguments: [generation, cacheFormatVersion, data, generation])
+    }
+
+    static func compute(_ db: Database) throws -> ModelMetricsReport {
+        var models = ModelIndexTable()
+        var responseTotals: [ResponseTotals] = []
+        var speeds: [[Double]] = []
+        var steps: [[Int]] = []
+        var commandTotals: [CommandTotals] = []
+        var projectCounts: [[Int: ProjectCounts]] = []
+        var lengths: [[Int]] = []
+        var scriptLines: [[Int]] = []
+        var purposes: [[InlineScriptPurpose: Int]] = []
+
+        func ensureSlot(_ index: Int) {
+            while responseTotals.count <= index {
+                responseTotals.append(ResponseTotals())
+                speeds.append([])
+                steps.append([])
+                commandTotals.append(CommandTotals())
+                projectCounts.append([:])
+                lengths.append([])
+                scriptLines.append([])
+                purposes.append([:])
+            }
         }
 
-        var speeds: [ModelMetrics.ID: [Double]] = [:]
-        for row in try Row.fetchAll(db, sql: """
-            SELECT provider, model, outputTokens, requestedAt, completedAt FROM modelResponse
-            WHERE outputTokens > 0 AND requestedAt IS NOT NULL
-            """) {
-            let requestedAt: Date = row["requestedAt"]
-            let completedAt: Date = row["completedAt"]
-            let seconds = completedAt.timeIntervalSince(requestedAt)
-            guard seconds > 0 else { continue }
-            let tokens: Int = row["outputTokens"]
-            speeds[try id(row), default: []].append(Double(tokens) / seconds)
+        var sessionIndexByKey: [SessionKey: Int] = [:]
+        var sessionUsesTools: [Bool] = []
+        var lastSessionProvider: HistoryProvider?
+        var lastSessionBytes: [UInt8] = []
+        var lastSessionIndex = -1
+
+        var turnIndexByKey: [TurnKey: Int] = [:]
+        var turns: [TurnEntry] = []
+        var lastTurnSession: Int32 = -1
+        var lastTurnModel: Int32 = -1
+        var lastTurnBytes: [UInt8] = []
+        var lastTurnIndex = -1
+
+        var minCompletedBytes: [UInt8] = []
+        var maxCompletedBytes: [UInt8] = []
+        var minCompletedNumber: Double?
+        var maxCompletedNumber: Double?
+
+        do {
+            let statement = try db.makeStatement(sql: """
+                SELECT provider, model, sessionID, turnID, requestedAt, completedAt,
+                       outputTokens, thinkingTokens, toolCallCount, hasParallelToolCalls
+                FROM modelResponse
+                """)
+            let sqlite = statement.sqliteStatement
+            defer { sqlite3_reset(sqlite) }
+
+            while true {
+                let code = sqlite3_step(sqlite)
+                if code == SQLITE_DONE { break }
+                guard code == SQLITE_ROW else {
+                    throw DatabaseError(resultCode: ResultCode(rawValue: code), message: db.lastErrorMessage)
+                }
+
+                let provider = try readProvider(sqlite, column: 0)
+                let modelIndex = models.index(provider: provider, sqlite: sqlite, column: 1)
+                ensureSlot(modelIndex)
+
+                responseTotals[modelIndex].responses += 1
+                responseTotals[modelIndex].parallel += Int(sqlite3_column_int64(sqlite, 9))
+
+                let hasOutput = sqlite3_column_type(sqlite, 6) != SQLITE_NULL
+                let outputTokens = hasOutput ? Int(sqlite3_column_int64(sqlite, 6)) : 0
+                if hasOutput && sqlite3_column_type(sqlite, 7) != SQLITE_NULL {
+                    responseTotals[modelIndex].output += outputTokens
+                    responseTotals[modelIndex].thinking += Int(sqlite3_column_int64(sqlite, 7))
+                }
+
+                let completedType = sqlite3_column_type(sqlite, 5)
+                if completedType == SQLITE_TEXT, let ptr = sqlite3_column_text(sqlite, 5) {
+                    let length = Int(sqlite3_column_bytes(sqlite, 5))
+                    if minCompletedBytes.isEmpty || compareUTF8(ptr, length, minCompletedBytes) < 0 {
+                        copyBytes(ptr, length, into: &minCompletedBytes)
+                    }
+                    if maxCompletedBytes.isEmpty || compareUTF8(ptr, length, maxCompletedBytes) > 0 {
+                        copyBytes(ptr, length, into: &maxCompletedBytes)
+                    }
+                } else if completedType == SQLITE_INTEGER || completedType == SQLITE_FLOAT {
+                    let value = sqlite3_column_double(sqlite, 5)
+                    if minCompletedNumber.map({ value < $0 }) ?? true { minCompletedNumber = value }
+                    if maxCompletedNumber.map({ value > $0 }) ?? true { maxCompletedNumber = value }
+                }
+
+                if hasOutput, outputTokens > 0, sqlite3_column_type(sqlite, 4) != SQLITE_NULL,
+                   let requested = parseTimestamp(sqlite, column: 4),
+                   let completed = parseTimestamp(sqlite, column: 5) {
+                    let seconds = completed.intervalSince(requested)
+                    if seconds > 0 {
+                        speeds[modelIndex].append(Double(outputTokens) / seconds)
+                    }
+                }
+
+                let sessionIndex: Int
+                if let sessionPtr = sqlite3_column_text(sqlite, 2) {
+                    let sessionLength = Int(sqlite3_column_bytes(sqlite, 2))
+                    if lastSessionProvider == provider, equalsBytes(sessionPtr, sessionLength, lastSessionBytes) {
+                        sessionIndex = lastSessionIndex
+                    } else {
+                        let key = SessionKey(provider: provider, sessionID: makeString(sessionPtr, sessionLength))
+                        if let existing = sessionIndexByKey[key] {
+                            sessionIndex = existing
+                        } else {
+                            sessionIndex = sessionUsesTools.count
+                            sessionIndexByKey[key] = sessionIndex
+                            sessionUsesTools.append(false)
+                        }
+                        lastSessionProvider = provider
+                        copyBytes(sessionPtr, sessionLength, into: &lastSessionBytes)
+                        lastSessionIndex = sessionIndex
+                    }
+                } else {
+                    let key = SessionKey(provider: provider, sessionID: "")
+                    if let existing = sessionIndexByKey[key] {
+                        sessionIndex = existing
+                    } else {
+                        sessionIndex = sessionUsesTools.count
+                        sessionIndexByKey[key] = sessionIndex
+                        sessionUsesTools.append(false)
+                    }
+                    lastSessionProvider = provider
+                    lastSessionBytes.removeAll(keepingCapacity: true)
+                    lastSessionIndex = sessionIndex
+                }
+
+                if sqlite3_column_int64(sqlite, 8) > 0 {
+                    sessionUsesTools[sessionIndex] = true
+                }
+
+                let session32 = Int32(sessionIndex)
+                let model32 = Int32(modelIndex)
+                if let turnPtr = sqlite3_column_text(sqlite, 3) {
+                    let turnLength = Int(sqlite3_column_bytes(sqlite, 3))
+                    if lastTurnSession == session32, lastTurnModel == model32, equalsBytes(turnPtr, turnLength, lastTurnBytes) {
+                        turns[lastTurnIndex].steps += 1
+                    } else {
+                        let key = TurnKey(sessionIndex: session32, modelIndex: model32,
+                                          turnID: makeString(turnPtr, turnLength))
+                        let slot: Int
+                        if let existing = turnIndexByKey[key] {
+                            slot = existing
+                            turns[slot].steps += 1
+                        } else {
+                            slot = turns.count
+                            turnIndexByKey[key] = slot
+                            turns.append(TurnEntry(sessionIndex: session32, modelIndex: model32, steps: 1))
+                        }
+                        lastTurnSession = session32
+                        lastTurnModel = model32
+                        copyBytes(turnPtr, turnLength, into: &lastTurnBytes)
+                        lastTurnIndex = slot
+                    }
+                } else {
+                    let key = TurnKey(sessionIndex: session32, modelIndex: model32, turnID: "")
+                    let slot: Int
+                    if let existing = turnIndexByKey[key] {
+                        slot = existing
+                        turns[slot].steps += 1
+                    } else {
+                        slot = turns.count
+                        turnIndexByKey[key] = slot
+                        turns.append(TurnEntry(sessionIndex: session32, modelIndex: model32, steps: 1))
+                    }
+                    lastTurnSession = session32
+                    lastTurnModel = model32
+                    lastTurnBytes.removeAll(keepingCapacity: true)
+                    lastTurnIndex = slot
+                }
+            }
         }
 
-        var steps: [ModelMetrics.ID: [Double]] = [:]
-        for row in try Row.fetchAll(db, sql: """
-            SELECT provider, model, steps FROM (
-                SELECT provider, model, COUNT(*) AS steps,
-                       MAX(MAX(toolCallCount > 0)) OVER (PARTITION BY provider, sessionID) AS sessionUsesTools
-                FROM modelResponse GROUP BY provider, sessionID, turnID, model
-            ) WHERE sessionUsesTools
-            """) {
-            let count: Int = row["steps"]
-            steps[try id(row), default: []].append(Double(count))
+        for turn in turns where sessionUsesTools[Int(turn.sessionIndex)] {
+            steps[Int(turn.modelIndex)].append(Int(turn.steps))
         }
 
-        var commands: [ModelMetrics.ID: CommandTotals] = [:]
-        for row in try Row.fetchAll(db, sql: """
-            WITH projectCommands AS (
-                SELECT provider, model, projectKey, COUNT(*) AS commands FROM shellCommand
-                WHERE projectKey IS NOT NULL GROUP BY provider, model, projectKey
-            ), busiest AS (
-                SELECT provider, model, projectKey AS busiestKey FROM (
-                    SELECT provider, model, projectKey,
-                           ROW_NUMBER() OVER (PARTITION BY provider, model ORDER BY commands DESC, projectKey) AS position
-                    FROM projectCommands
-                ) WHERE position = 1
-            )
-            SELECT provider, model, COUNT(*) AS commands,
-                   SUM(searchProgram = 'grep') AS grep, SUM(searchProgram = 'ripgrep') AS ripgrep,
-                   SUM(pipesIntoHeadOrTail) AS headOrTail, SUM(runsGitStatus) AS gitStatus,
-                   SUM(runsGitCommit AND succeeded IS 1) AS gitCommit,
-                   SUM(inlineInterpreter = 'python') AS python, SUM(inlineInterpreter = 'javascript') AS javascript,
-                   SUM(runsSavedScript) AS savedScript,
-                   SUM(projectKey IS NOT NULL AND projectKey IS NOT busiestKey) AS otherProject,
-                   SUM(projectKey IS NOT NULL AND projectKey IS NOT busiestKey AND inlineInterpreter != 'none')
-                       AS otherProjectInline
-            FROM shellCommand LEFT JOIN busiest USING (provider, model)
-            GROUP BY provider, model
-            """) {
-            commands[try id(row)] = CommandTotals(
-                commands: row["commands"], grep: row["grep"], ripgrep: row["ripgrep"], headOrTail: row["headOrTail"],
-                gitStatus: row["gitStatus"], gitCommit: row["gitCommit"], python: row["python"],
-                javascript: row["javascript"], savedScript: row["savedScript"], otherProject: row["otherProject"],
-                otherProjectInline: row["otherProjectInline"])
-        }
+        var projectKeys: [String] = []
+        var projectIndexByKey: [String: Int] = [:]
+        var lastProjectBytes: [UInt8] = []
+        var lastProjectIndex = -1
 
-        var lengths: [ModelMetrics.ID: [Double]] = [:]
-        var scriptLines: [ModelMetrics.ID: [Double]] = [:]
-        for row in try Row.fetchAll(db, sql: """
-            SELECT provider, model, characterCount,
-                   CASE WHEN inlineInterpreter != 'none' THEN inlineScriptLineCount END AS scriptLines
-            FROM shellCommand
-            """) {
-            let key = try id(row)
-            let length: Int = row["characterCount"]
-            lengths[key, default: []].append(Double(length))
-            if let lines: Int = row["scriptLines"] { scriptLines[key, default: []].append(Double(lines)) }
-        }
+        do {
+            let statement = try db.makeStatement(sql: """
+                SELECT provider, model, projectKey, succeeded, characterCount, searchProgram,
+                       pipesIntoHeadOrTail, runsGitStatus, runsGitCommit, inlineInterpreter,
+                       runsSavedScript, inlineScriptPurpose, inlineScriptLineCount
+                FROM shellCommand
+                """)
+            let sqlite = statement.sqliteStatement
+            defer { sqlite3_reset(sqlite) }
 
-        var purposes: [ModelMetrics.ID: [InlineScriptPurpose: Int]] = [:]
-        for row in try Row.fetchAll(db, sql: """
-            SELECT provider, model, inlineScriptPurpose AS purpose, COUNT(*) AS commands FROM shellCommand
-            WHERE inlineInterpreter = 'python' AND inlineScriptPurpose IS NOT NULL
-            GROUP BY provider, model, inlineScriptPurpose
-            """) {
-            guard let purpose = InlineScriptPurpose(rawValue: row["purpose"]) else { continue }
-            purposes[try id(row), default: [:]][purpose] = row["commands"]
+            while true {
+                let code = sqlite3_step(sqlite)
+                if code == SQLITE_DONE { break }
+                guard code == SQLITE_ROW else {
+                    throw DatabaseError(resultCode: ResultCode(rawValue: code), message: db.lastErrorMessage)
+                }
+
+                let provider = try readProvider(sqlite, column: 0)
+                let modelIndex = models.index(provider: provider, sqlite: sqlite, column: 1)
+                ensureSlot(modelIndex)
+
+                commandTotals[modelIndex].commands += 1
+
+                if equalsLiteral(sqlite, column: 5, "grep") {
+                    commandTotals[modelIndex].grep += 1
+                } else if equalsLiteral(sqlite, column: 5, "ripgrep") {
+                    commandTotals[modelIndex].ripgrep += 1
+                }
+
+                commandTotals[modelIndex].headOrTail += Int(sqlite3_column_int64(sqlite, 6))
+                commandTotals[modelIndex].gitStatus += Int(sqlite3_column_int64(sqlite, 7))
+                if sqlite3_column_int64(sqlite, 8) != 0,
+                   sqlite3_column_type(sqlite, 3) != SQLITE_NULL,
+                   sqlite3_column_int64(sqlite, 3) == 1 {
+                    commandTotals[modelIndex].gitCommit += 1
+                }
+
+                let hasInterpreter = sqlite3_column_type(sqlite, 9) != SQLITE_NULL
+                let isPython = hasInterpreter && equalsLiteral(sqlite, column: 9, "python")
+                let isJavaScript = hasInterpreter && !isPython && equalsLiteral(sqlite, column: 9, "javascript")
+                let isNone = hasInterpreter && !isPython && !isJavaScript && equalsLiteral(sqlite, column: 9, "none")
+                let isInline = hasInterpreter && !isNone
+
+                if isPython { commandTotals[modelIndex].python += 1 }
+                else if isJavaScript { commandTotals[modelIndex].javascript += 1 }
+
+                commandTotals[modelIndex].savedScript += Int(sqlite3_column_int64(sqlite, 10))
+
+                if sqlite3_column_type(sqlite, 2) != SQLITE_NULL, let projectPtr = sqlite3_column_text(sqlite, 2) {
+                    let projectLength = Int(sqlite3_column_bytes(sqlite, 2))
+                    let projectIndex: Int
+                    if lastProjectIndex >= 0, equalsBytes(projectPtr, projectLength, lastProjectBytes) {
+                        projectIndex = lastProjectIndex
+                    } else {
+                        let key = makeString(projectPtr, projectLength)
+                        if let existing = projectIndexByKey[key] {
+                            projectIndex = existing
+                        } else {
+                            projectIndex = projectKeys.count
+                            projectIndexByKey[key] = projectIndex
+                            projectKeys.append(key)
+                        }
+                        copyBytes(projectPtr, projectLength, into: &lastProjectBytes)
+                        lastProjectIndex = projectIndex
+                    }
+                    var counts = projectCounts[modelIndex][projectIndex] ?? ProjectCounts()
+                    counts.total += 1
+                    if isInline { counts.inline += 1 }
+                    projectCounts[modelIndex][projectIndex] = counts
+                }
+
+                lengths[modelIndex].append(Int(sqlite3_column_int64(sqlite, 4)))
+
+                if isInline, sqlite3_column_type(sqlite, 12) != SQLITE_NULL {
+                    scriptLines[modelIndex].append(Int(sqlite3_column_int64(sqlite, 12)))
+                }
+
+                if isPython, sqlite3_column_type(sqlite, 11) != SQLITE_NULL {
+                    if let purpose = readInlineScriptPurpose(sqlite, column: 11) {
+                        purposes[modelIndex][purpose, default: 0] += 1
+                    }
+                }
+            }
         }
 
         let providerOrder = Dictionary(uniqueKeysWithValues: HistoryProvider.allCases.enumerated().map { ($1, $0) })
-        let models = Set(responses.keys).union(commands.keys).map { key in
-            let response = responses[key] ?? ResponseTotals(responses: 0, parallel: 0, output: 0, thinking: 0)
-            let command = commands[key] ?? CommandTotals()
+        let metrics = models.entries.enumerated().map { index, entry in
+            let response = responseTotals[index]
+            let command = commandTotals[index]
+            let projects = projectCounts[index]
+            let busiestIndex = projects.max { left, right in
+                if left.value.total != right.value.total { return left.value.total < right.value.total }
+                return projectKeys[left.key] > projectKeys[right.key]
+            }?.key
+            var otherProject = 0
+            var otherProjectInline = 0
+            if let busiestIndex {
+                for (projectIndex, counts) in projects where projectIndex != busiestIndex {
+                    otherProject += counts.total
+                    otherProjectInline += counts.inline
+                }
+            }
+            var modelSpeeds = speeds[index]
+            modelSpeeds.sort()
             return ModelMetrics(
-                provider: key.provider, model: key.model, responseCount: response.responses,
-                outputSpeed: MetricDistribution(speeds[key] ?? []), stepsPerTurn: MetricDistribution(steps[key] ?? []),
+                provider: entry.provider, model: entry.model, responseCount: response.responses,
+                outputSpeed: MetricDistribution(sortedDoubles: modelSpeeds),
+                stepsPerTurn: MetricDistribution(integers: steps[index]),
                 thinkingTokens: MetricRatio(count: response.thinking, total: response.output),
                 parallelToolCallResponses: MetricRatio(count: response.parallel, total: response.responses),
                 shellCommandCount: command.commands,
                 grepSearches: MetricRatio(count: command.grep, total: command.grep + command.ripgrep),
                 headOrTailPipes: MetricRatio(count: command.headOrTail, total: command.commands),
                 gitStatusPerCommit: MetricRatio(count: command.gitStatus, total: command.gitCommit),
-                commandLength: MetricDistribution(lengths[key] ?? []),
+                commandLength: MetricDistribution(integers: lengths[index]),
                 inlinePython: MetricRatio(count: command.python, total: command.commands),
                 inlineJavaScript: MetricRatio(count: command.javascript, total: command.commands),
                 savedScriptRuns: MetricRatio(count: command.savedScript, total: command.commands),
-                inlineOutsideBusiestProject: MetricRatio(count: command.otherProjectInline, total: command.otherProject),
-                inlinePythonPurposes: purposes[key] ?? [:], inlineScriptLines: MetricDistribution(scriptLines[key] ?? []))
+                inlineOutsideBusiestProject: MetricRatio(count: otherProjectInline, total: otherProject),
+                inlinePythonPurposes: purposes[index],
+                inlineScriptLines: MetricDistribution(integers: scriptLines[index]))
         }.sorted {
             if $0.provider != $1.provider { return providerOrder[$0.provider, default: 0] < providerOrder[$1.provider, default: 0] }
             if $0.responseCount != $1.responseCount { return $0.responseCount > $1.responseCount }
             return $0.model < $1.model
         }
 
-        let range = try Row.fetchOne(db, sql: "SELECT MIN(completedAt) AS first, MAX(completedAt) AS last FROM modelResponse")
-        return ModelMetricsReport(models: models, firstResponseAt: range?["first"], lastResponseAt: range?["last"])
+        let firstResponseAt: Date? = if !minCompletedBytes.isEmpty {
+            Date.fromDatabaseValue(String(decoding: minCompletedBytes, as: UTF8.self).databaseValue)
+        } else if let minCompletedNumber {
+            Date(timeIntervalSince1970: minCompletedNumber)
+        } else {
+            nil
+        }
+        let lastResponseAt: Date? = if !maxCompletedBytes.isEmpty {
+            Date.fromDatabaseValue(String(decoding: maxCompletedBytes, as: UTF8.self).databaseValue)
+        } else if let maxCompletedNumber {
+            Date(timeIntervalSince1970: maxCompletedNumber)
+        } else {
+            nil
+        }
+        return ModelMetricsReport(models: metrics, firstResponseAt: firstResponseAt, lastResponseAt: lastResponseAt)
     }
 
-    private static func id(_ row: Row) throws -> ModelMetrics.ID {
-        let value: String = row["provider"]
-        guard let provider = HistoryProvider(rawValue: value) else {
-            throw DatabaseError(message: "The usage history has an unknown provider: \(value).")
+    private struct CacheRow {
+        let generation: Int64
+        let report: ModelMetricsReport?
+    }
+
+    private static func readCacheRow(_ db: Database) throws -> CacheRow? {
+        guard try db.tableExists("modelMetricsCache") else { return nil }
+        guard let row = try Row.fetchOne(
+            db,
+            sql: "SELECT generation, cachedGeneration, formatVersion, report FROM modelMetricsCache WHERE id = 1"
+        ) else { return nil }
+        let generation: Int64 = row["generation"]
+        let cachedGeneration: Int64? = row["cachedGeneration"]
+        let formatVersion: Int? = row["formatVersion"]
+        let data: Data? = row["report"]
+        guard cachedGeneration == generation, formatVersion == cacheFormatVersion, let data,
+              let decoded = try? JSONDecoder().decode(CachedModelMetricsReport.self, from: data) else {
+            return CacheRow(generation: generation, report: nil)
         }
-        return ModelMetrics.ID(provider: provider, model: row["model"])
+        return CacheRow(generation: generation, report: decoded.report)
+    }
+
+    private static func readProvider(_ sqlite: SQLiteStatement, column: Int32) throws -> HistoryProvider {
+        if equalsLiteral(sqlite, column: column, "claude") { return .claude }
+        if equalsLiteral(sqlite, column: column, "codex") { return .codex }
+        let value = sqlite3_column_text(sqlite, column).map { String(cString: $0) } ?? ""
+        throw DatabaseError(message: "The usage history has an unknown provider: \(value).")
+    }
+
+    private static func readInlineScriptPurpose(_ sqlite: SQLiteStatement, column: Int32) -> InlineScriptPurpose? {
+        if equalsLiteral(sqlite, column: column, "editsFileInPlace") { return .editsFileInPlace }
+        if equalsLiteral(sqlite, column: column, "writesFile") { return .writesFile }
+        if equalsLiteral(sqlite, column: column, "readsJSON") { return .readsJSON }
+        if equalsLiteral(sqlite, column: column, "other") { return .other }
+        return nil
+    }
+
+    private static func equalsLiteral(_ sqlite: SQLiteStatement, column: Int32, _ literal: StaticString) -> Bool {
+        guard let ptr = sqlite3_column_text(sqlite, column) else { return false }
+        let length = Int(sqlite3_column_bytes(sqlite, column))
+        guard length == literal.utf8CodeUnitCount else { return false }
+        return memcmp(ptr, literal.utf8Start, length) == 0
+    }
+
+    private static func equalsBytes(_ ptr: UnsafePointer<UInt8>, _ length: Int, _ buffer: [UInt8]) -> Bool {
+        guard length == buffer.count else { return false }
+        if length == 0 { return true }
+        return buffer.withUnsafeBufferPointer { memcmp(ptr, $0.baseAddress!, length) == 0 }
+    }
+
+    private static func compareUTF8(_ ptr: UnsafePointer<UInt8>, _ length: Int, _ buffer: [UInt8]) -> Int {
+        let common = min(length, buffer.count)
+        if common > 0 {
+            let cmp = buffer.withUnsafeBufferPointer { memcmp(ptr, $0.baseAddress!, common) }
+            if cmp != 0 { return Int(cmp) }
+        }
+        return length - buffer.count
+    }
+
+    private static func copyBytes(_ ptr: UnsafePointer<UInt8>, _ length: Int, into buffer: inout [UInt8]) {
+        buffer.removeAll(keepingCapacity: true)
+        buffer.append(contentsOf: UnsafeBufferPointer(start: ptr, count: length))
+    }
+
+    private static func makeString(_ ptr: UnsafePointer<UInt8>, _ length: Int) -> String {
+        String(decoding: UnsafeBufferPointer(start: ptr, count: length), as: UTF8.self)
+    }
+
+    private struct ParsedTimestamp {
+        let wholeSeconds: Int64
+        let fraction: Double
+
+        func intervalSince(_ earlier: ParsedTimestamp) -> Double {
+            Double(wholeSeconds - earlier.wholeSeconds) + (fraction - earlier.fraction)
+        }
+    }
+
+    private static func parseTimestamp(_ sqlite: SQLiteStatement, column: Int32) -> ParsedTimestamp? {
+        switch sqlite3_column_type(sqlite, column) {
+        case SQLITE_INTEGER, SQLITE_FLOAT:
+            let value = sqlite3_column_double(sqlite, column)
+            let whole = Int64(value.rounded(.towardZero))
+            return ParsedTimestamp(wholeSeconds: whole, fraction: value - Double(whole))
+        case SQLITE_TEXT:
+            guard let ptr = sqlite3_column_text(sqlite, column) else { return nil }
+            let length = Int(sqlite3_column_bytes(sqlite, column))
+            if let fast = parseISO8601UTC(ptr, length) { return fast }
+            guard let date = Date(sqliteStatement: sqlite, index: column) else { return nil }
+            let value = date.timeIntervalSinceReferenceDate
+            let whole = Int64(value.rounded(.towardZero))
+            return ParsedTimestamp(wholeSeconds: whole + 978_307_200, fraction: value - Double(whole))
+        default:
+            return nil
+        }
+    }
+
+    private static func parseISO8601UTC(_ ptr: UnsafePointer<UInt8>, _ length: Int) -> ParsedTimestamp? {
+        guard length >= 19,
+              ptr[4] == 45, ptr[7] == 45,
+              ptr[10] == 32 || ptr[10] == 84,
+              ptr[13] == 58, ptr[16] == 58 else { return nil }
+        guard let year = parseDigits(ptr, start: 0, count: 4),
+              let month = parseDigits(ptr, start: 5, count: 2), (1...12).contains(month),
+              let day = parseDigits(ptr, start: 8, count: 2), (1...31).contains(day),
+              let hour = parseDigits(ptr, start: 11, count: 2), (0...23).contains(hour),
+              let minute = parseDigits(ptr, start: 14, count: 2), (0...59).contains(minute),
+              let second = parseDigits(ptr, start: 17, count: 2), (0...60).contains(second) else { return nil }
+        var position = 19
+        var fraction = 0.0
+        if position < length, ptr[position] == 46 {
+            position += 1
+            var scale = 0.1
+            var digits = 0
+            while position < length {
+                let byte = ptr[position]
+                guard byte >= 48, byte <= 57 else { break }
+                fraction += Double(byte - 48) * scale
+                scale *= 0.1
+                position += 1
+                digits += 1
+            }
+            guard digits > 0 else { return nil }
+        }
+        if position < length, ptr[position] == 90 { position += 1 }
+        guard position == length else { return nil }
+        let adjustedYear = month <= 2 ? year - 1 : year
+        let era = (adjustedYear >= 0 ? adjustedYear : adjustedYear - 399) / 400
+        let yearOfEra = adjustedYear - era * 400
+        let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        let days = Int64(era * 146_097 + dayOfEra - 719_468)
+        let whole = days * 86_400 + Int64(hour * 3_600 + minute * 60 + second)
+        return ParsedTimestamp(wholeSeconds: whole, fraction: fraction)
+    }
+
+    private static func parseDigits(_ ptr: UnsafePointer<UInt8>, start: Int, count: Int) -> Int? {
+        var value = 0
+        for offset in 0..<count {
+            let byte = ptr[start + offset]
+            guard byte >= 48, byte <= 57 else { return nil }
+            value = value * 10 + Int(byte - 48)
+        }
+        return value
+    }
+
+    private struct ModelEntry {
+        let provider: HistoryProvider
+        let model: String
+        let modelBytes: [UInt8]
+    }
+
+    private struct ModelIndexTable {
+        var entries: [ModelEntry] = []
+        private var lastProvider: HistoryProvider?
+        private var lastIndex = -1
+
+        mutating func index(provider: HistoryProvider, sqlite: SQLiteStatement, column: Int32) -> Int {
+            guard let ptr = sqlite3_column_text(sqlite, column) else {
+                return index(provider: provider, empty: true)
+            }
+            let length = Int(sqlite3_column_bytes(sqlite, column))
+            if lastIndex >= 0, lastProvider == provider,
+               ModelMetricsQuery.equalsBytes(ptr, length, entries[lastIndex].modelBytes) {
+                return lastIndex
+            }
+            for i in entries.indices where entries[i].provider == provider
+                && ModelMetricsQuery.equalsBytes(ptr, length, entries[i].modelBytes) {
+                lastProvider = provider
+                lastIndex = i
+                return i
+            }
+            var bytes: [UInt8] = []
+            ModelMetricsQuery.copyBytes(ptr, length, into: &bytes)
+            let name = String(decoding: bytes, as: UTF8.self)
+            let index = entries.count
+            entries.append(ModelEntry(provider: provider, model: name, modelBytes: bytes))
+            lastProvider = provider
+            lastIndex = index
+            return index
+        }
+
+        private mutating func index(provider: HistoryProvider, empty: Bool) -> Int {
+            for i in entries.indices where entries[i].provider == provider && entries[i].modelBytes.isEmpty {
+                lastProvider = provider
+                lastIndex = i
+                return i
+            }
+            let index = entries.count
+            entries.append(ModelEntry(provider: provider, model: "", modelBytes: []))
+            lastProvider = provider
+            lastIndex = index
+            return index
+        }
+    }
+
+    private struct SessionKey: Hashable {
+        let provider: HistoryProvider
+        let sessionID: String
+    }
+
+    private struct TurnKey: Hashable {
+        let sessionIndex: Int32
+        let modelIndex: Int32
+        let turnID: String
+    }
+
+    private struct TurnEntry {
+        let sessionIndex: Int32
+        let modelIndex: Int32
+        var steps: Int32
     }
 
     private struct ResponseTotals {
-        let responses: Int
-        let parallel: Int
-        let output: Int
-        let thinking: Int
+        var responses = 0
+        var parallel = 0
+        var output = 0
+        var thinking = 0
     }
 
     private struct CommandTotals {
         var commands = 0, grep = 0, ripgrep = 0, headOrTail = 0, gitStatus = 0, gitCommit = 0
-        var python = 0, javascript = 0, savedScript = 0, otherProject = 0, otherProjectInline = 0
+        var python = 0, javascript = 0, savedScript = 0
+    }
+
+    private struct ProjectCounts {
+        var total = 0
+        var inline = 0
+    }
+}
+
+private struct CachedMetricRatio: Codable {
+    let count: Int
+    let total: Int
+
+    init(_ ratio: MetricRatio) {
+        count = ratio.count
+        total = ratio.total
+    }
+
+    var ratio: MetricRatio { MetricRatio(count: count, total: total) }
+}
+
+private struct CachedMetricDistribution: Codable {
+    let sampleCount: Int
+    let mean: Double
+    let median: Double
+    let percentile90: Double
+
+    init(_ distribution: MetricDistribution) {
+        sampleCount = distribution.sampleCount
+        mean = distribution.mean
+        median = distribution.median
+        percentile90 = distribution.percentile90
+    }
+
+    var distribution: MetricDistribution {
+        MetricDistribution(sampleCount: sampleCount, mean: mean, median: median, percentile90: percentile90)
+    }
+}
+
+private struct CachedModelMetrics: Codable {
+    let provider: HistoryProvider
+    let model: String
+    let responseCount: Int
+    let outputSpeed: CachedMetricDistribution?
+    let stepsPerTurn: CachedMetricDistribution?
+    let thinkingTokens: CachedMetricRatio
+    let parallelToolCallResponses: CachedMetricRatio
+    let shellCommandCount: Int
+    let grepSearches: CachedMetricRatio
+    let headOrTailPipes: CachedMetricRatio
+    let gitStatusPerCommit: CachedMetricRatio
+    let commandLength: CachedMetricDistribution?
+    let inlinePython: CachedMetricRatio
+    let inlineJavaScript: CachedMetricRatio
+    let savedScriptRuns: CachedMetricRatio
+    let inlineOutsideBusiestProject: CachedMetricRatio
+    let inlinePythonPurposes: [InlineScriptPurpose: Int]
+    let inlineScriptLines: CachedMetricDistribution?
+
+    init(_ metrics: ModelMetrics) {
+        provider = metrics.provider
+        model = metrics.model
+        responseCount = metrics.responseCount
+        outputSpeed = metrics.outputSpeed.map(CachedMetricDistribution.init)
+        stepsPerTurn = metrics.stepsPerTurn.map(CachedMetricDistribution.init)
+        thinkingTokens = CachedMetricRatio(metrics.thinkingTokens)
+        parallelToolCallResponses = CachedMetricRatio(metrics.parallelToolCallResponses)
+        shellCommandCount = metrics.shellCommandCount
+        grepSearches = CachedMetricRatio(metrics.grepSearches)
+        headOrTailPipes = CachedMetricRatio(metrics.headOrTailPipes)
+        gitStatusPerCommit = CachedMetricRatio(metrics.gitStatusPerCommit)
+        commandLength = metrics.commandLength.map(CachedMetricDistribution.init)
+        inlinePython = CachedMetricRatio(metrics.inlinePython)
+        inlineJavaScript = CachedMetricRatio(metrics.inlineJavaScript)
+        savedScriptRuns = CachedMetricRatio(metrics.savedScriptRuns)
+        inlineOutsideBusiestProject = CachedMetricRatio(metrics.inlineOutsideBusiestProject)
+        inlinePythonPurposes = metrics.inlinePythonPurposes
+        inlineScriptLines = metrics.inlineScriptLines.map(CachedMetricDistribution.init)
+    }
+
+    var metrics: ModelMetrics {
+        ModelMetrics(
+            provider: provider, model: model, responseCount: responseCount,
+            outputSpeed: outputSpeed?.distribution, stepsPerTurn: stepsPerTurn?.distribution,
+            thinkingTokens: thinkingTokens.ratio, parallelToolCallResponses: parallelToolCallResponses.ratio,
+            shellCommandCount: shellCommandCount, grepSearches: grepSearches.ratio,
+            headOrTailPipes: headOrTailPipes.ratio, gitStatusPerCommit: gitStatusPerCommit.ratio,
+            commandLength: commandLength?.distribution, inlinePython: inlinePython.ratio,
+            inlineJavaScript: inlineJavaScript.ratio, savedScriptRuns: savedScriptRuns.ratio,
+            inlineOutsideBusiestProject: inlineOutsideBusiestProject.ratio,
+            inlinePythonPurposes: inlinePythonPurposes, inlineScriptLines: inlineScriptLines?.distribution)
+    }
+}
+
+private struct CachedModelMetricsReport: Codable {
+    let models: [CachedModelMetrics]
+    let firstResponseAt: Date?
+    let lastResponseAt: Date?
+
+    init(_ report: ModelMetricsReport) {
+        models = report.models.map(CachedModelMetrics.init)
+        firstResponseAt = report.firstResponseAt
+        lastResponseAt = report.lastResponseAt
+    }
+
+    var report: ModelMetricsReport {
+        ModelMetricsReport(models: models.map(\.metrics), firstResponseAt: firstResponseAt, lastResponseAt: lastResponseAt)
     }
 }
 
 extension HistoryDatabase {
+    public func cachedModelMetrics() throws -> ModelMetricsReport? {
+        try pool.read(ModelMetricsQuery.fetchCached)
+    }
+
     public func modelMetrics() async throws -> ModelMetricsReport {
-        try await pool.read(ModelMetricsQuery.fetch)
+        let result = try await pool.read(ModelMetricsQuery.fetchWithGeneration)
+        if result.needsCacheWrite, let generation = result.generation,
+           let encoded = try? ModelMetricsQuery.encodeCache(result.report) {
+            try? await pool.write { db in
+                try ModelMetricsQuery.storeCache(encoded, generation: generation, in: db)
+            }
+        }
+        return result.report
     }
 
     public func modelMetricsUpdates() -> AsyncValueObservation<ModelMetricsReport> {
-        ValueObservation.tracking(ModelMetricsQuery.fetch).removeDuplicates()
+        let pool = self.pool
+        return ValueObservation
+            .tracking(region: Table(ModelResponse.databaseTableName), Table(ShellCommandRecord.databaseTableName)) { db in
+                let result = try ModelMetricsQuery.fetchWithGeneration(db)
+                if result.needsCacheWrite, let generation = result.generation,
+                   let encoded = try? ModelMetricsQuery.encodeCache(result.report) {
+                    pool.asyncWrite({ writeDB in
+                        try ModelMetricsQuery.storeCache(encoded, generation: generation, in: writeDB)
+                    }, completion: { _, _ in })
+                }
+                return result.report
+            }
+            .removeDuplicates()
             .values(in: pool, bufferingPolicy: .bufferingNewest(1))
     }
 }

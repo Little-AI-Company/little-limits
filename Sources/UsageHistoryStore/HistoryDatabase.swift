@@ -98,6 +98,31 @@ public final class HistoryDatabase: Sendable {
                 table.column("version", .integer).notNull()
             }
         }
+        migrator.registerMigration("v5-model-metrics-cache") { db in
+            try db.execute(sql: """
+                CREATE TABLE modelMetricsCache (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    generation INTEGER NOT NULL DEFAULT 0,
+                    cachedGeneration INTEGER,
+                    formatVersion INTEGER,
+                    report BLOB
+                )
+                """)
+            try db.execute(sql: "INSERT INTO modelMetricsCache (id, generation) VALUES (1, 0)")
+            for table in [ModelResponse.databaseTableName, ShellCommandRecord.databaseTableName] {
+                for event in ["INSERT", "UPDATE", "DELETE"] {
+                    let name = "\(table)\(event.capitalized)InvalidateModelMetricsCache"
+                    try db.execute(sql: """
+                        CREATE TRIGGER \(name) AFTER \(event) ON \(table)
+                        BEGIN
+                            UPDATE modelMetricsCache
+                            SET generation = generation + 1, cachedGeneration = NULL, report = NULL
+                            WHERE id = 1;
+                        END
+                        """)
+                }
+            }
+        }
         return migrator
     }
 }

@@ -9,7 +9,7 @@ final class ModelsPageState {
     enum Content: Equatable {
         case loading
         case unavailable(String)
-        case loaded(ModelMetricsReport)
+        case loaded(ModelsDisplayReport)
     }
 
     var content = Content.loading
@@ -19,6 +19,7 @@ final class ModelsPageState {
 final class ModelsViewController: NSViewController, WindowToolbarContributor {
     private let model: ApplicationModel
     private let state = ModelsPageState()
+    private var displayedReport: ModelMetricsReport?
     private var demoDatabase: HistoryDatabase?
     private var observation: Task<Void, Never>?
     var onToolbarStateChange: (() -> Void)?
@@ -26,25 +27,29 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
     init(model: ApplicationModel) {
         self.model = model
         super.init(nibName: nil, bundle: nil)
+        seedFromCacheIfAvailable()
     }
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
-        view = NSHostingView(rootView: ModelsView(state: state))
+        let hostingView = NSHostingView(rootView: ModelsView(state: state))
+        hostingView.sizingOptions = []
+        view = hostingView
     }
 
     let toolbarItemIdentifiers: [NSToolbarItem.Identifier] = []
     func makeToolbarItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem? { nil }
 
     var windowSubtitle: String {
-        guard case let .loaded(report) = state.content, let first = report.firstResponseAt,
-              let last = report.lastResponseAt else { return model.isDemo ? "Demo data" : "" }
-        let range = "\(first.formatted(date: .abbreviated, time: .omitted)) to \(last.formatted(date: .abbreviated, time: .omitted))"
+        guard case let .loaded(report) = state.content, let range = report.dateRangeText else {
+            return model.isDemo ? "Demo data" : ""
+        }
         return model.isDemo ? "Demo data · \(range)" : range
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        seedFromCacheIfAvailable()
         guard observation == nil else { return }
         observation = Task { [weak self] in
             guard let self else { return }
@@ -53,7 +58,14 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
                     show(.unavailable(model.historyDatabaseError ?? "Model history is not available."))
                     return
                 }
-                for try await report in database.modelMetricsUpdates() { show(.loaded(report)) }
+                for try await report in database.modelMetricsUpdates() {
+                    if report == displayedReport { continue }
+                    let display = await Task.detached(priority: .userInitiated) { ModelsDisplayReport(report) }.value
+                    guard !Task.isCancelled else { return }
+                    displayedReport = report
+                    if !model.isDemo { model.recordCachedModelMetrics(report) }
+                    show(.loaded(display))
+                }
             } catch is CancellationError {
             } catch {
                 show(.unavailable("Could not read model history: \(error.localizedDescription)"))
@@ -65,6 +77,15 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
         super.viewDidDisappear()
         observation?.cancel()
         observation = nil
+    }
+
+    private func seedFromCacheIfAvailable() {
+        guard !model.isDemo, displayedReport == nil else { return }
+        if let cached = model.cachedModelMetrics ?? (try? model.historyDatabase?.cachedModelMetrics()) {
+            displayedReport = cached
+            model.recordCachedModelMetrics(cached)
+            show(.loaded(ModelsDisplayReport(cached)))
+        }
     }
 
     private func show(_ content: ModelsPageState.Content) {

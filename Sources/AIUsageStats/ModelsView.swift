@@ -3,6 +3,141 @@ import SwiftUI
 import UsageHistory
 import UsageHistoryStore
 
+struct ModelsDisplayReport: Sendable, Equatable {
+    struct MetricRow: Sendable, Equatable, Identifiable {
+        let id: ModelMetrics.ID
+        let displayName: String
+        let fraction: Double?
+        let valueText: String
+        let detailText: String
+        let accessibilityLabel: String
+        let accessibilityValue: String
+        let helpText: String
+    }
+
+    struct MetricBlockData: Sendable, Equatable, Identifiable {
+        let id: String
+        let title: String
+        let footnote: String?
+        let rows: [MetricRow]
+    }
+
+    struct PurposeSegment: Sendable, Equatable, Identifiable {
+        let purpose: InlineScriptPurpose
+        let start: Double
+        let share: Double
+        var id: InlineScriptPurpose { purpose }
+    }
+
+    struct PurposeRow: Sendable, Equatable, Identifiable {
+        let id: ModelMetrics.ID
+        let displayName: String
+        let segments: [PurposeSegment]
+        let shares: [String]
+        let totalText: String
+        let helpText: String
+        let accessibilityLabel: String
+        let accessibilityValue: String
+    }
+
+    struct ProviderSectionData: Sendable, Equatable, Identifiable {
+        let provider: HistoryProvider
+        let title: String
+        let metrics: [MetricBlockData]
+        let purposeRows: [PurposeRow]
+        var id: HistoryProvider { provider }
+    }
+
+    let isEmpty: Bool
+    let sections: [ProviderSectionData]
+    let dateRangeText: String?
+
+    init(_ report: ModelMetricsReport) {
+        isEmpty = report.isEmpty
+        let reliableText = ModelMetrics.reliableResponseCount.formatted()
+        if let first = report.firstResponseAt, let last = report.lastResponseAt {
+            dateRangeText = "\(first.formatted(date: .abbreviated, time: .omitted)) to \(last.formatted(date: .abbreviated, time: .omitted))"
+        } else {
+            dateRangeText = nil
+        }
+
+        sections = HistoryProvider.allCases.compactMap { provider in
+            let models = report.models.filter { $0.provider == provider }
+            guard !models.isEmpty else { return nil }
+            let formattedNames = models.map { model -> (short: String, full: String) in
+                let short = InterfaceFormatting.modelDisplayName(model.model)
+                let full = model.isSmallSample ? "\(short) (under \(reliableText))" : short
+                return (short, full)
+            }
+            let metrics = MetricDefinition.all(for: provider).map { metric in
+                let readings = models.map { metric.reading($0) }
+                let largest = readings.compactMap { $0?.value }.max() ?? 0
+                let rows = zip(models.indices, readings).map { index, reading in
+                    let model = models[index]
+                    let names = formattedNames[index]
+                    let fraction = reading.map { metric.isShare ? $0.value : largest > 0 ? $0.value / largest : 0 }
+                    var parts = [reading.map { [$0.text, $0.spokenDetail].filter { !$0.isEmpty }.joined(separator: ", ") } ?? metric.emptyText]
+                    if model.isSmallSample {
+                        parts.append("Fewer than \(reliableText) requests, noisy")
+                    }
+                    let summary = parts.joined(separator: ". ")
+                    return MetricRow(
+                        id: model.id,
+                        displayName: names.full,
+                        fraction: fraction,
+                        valueText: reading?.text ?? metric.emptyText,
+                        detailText: reading?.detail ?? "",
+                        accessibilityLabel: names.short,
+                        accessibilityValue: summary + ". Model identifier \(model.model)",
+                        helpText: "\(model.model). \(summary)")
+                }
+                return MetricBlockData(id: metric.id, title: metric.title, footnote: metric.footnote, rows: rows)
+            }
+            let purposeRows = models.indices.map { index in
+                let model = models[index]
+                let names = formattedNames[index]
+                let total = model.inlinePythonPurposes.values.reduce(0, +)
+                var start = 0.0
+                var segments: [PurposeSegment] = []
+                let shares = PurposeStyle.all.map { entry -> String in
+                    let count = model.inlinePythonPurposes[entry.purpose] ?? 0
+                    if total > 0, count > 0 {
+                        let share = Double(count) / Double(total)
+                        segments.append(PurposeSegment(purpose: entry.purpose, start: start, share: share))
+                        start += share
+                    }
+                    return total > 0 ? (Double(count) / Double(total)).formatted(.percent.precision(.fractionLength(0))) : "No data"
+                }
+                let summary: String
+                if total > 0 {
+                    var parts = zip(PurposeStyle.all, shares).map { entry, share in "\(entry.title) \(share)" }
+                    parts.append("\(total.formatted()) scripts")
+                    if model.isSmallSample {
+                        parts.append("Fewer than \(reliableText) requests, noisy")
+                    }
+                    summary = parts.joined(separator: ", ")
+                } else {
+                    summary = "No inline Python"
+                }
+                return PurposeRow(
+                    id: model.id,
+                    displayName: names.full,
+                    segments: segments,
+                    shares: shares,
+                    totalText: total.formatted(),
+                    helpText: model.model,
+                    accessibilityLabel: names.short,
+                    accessibilityValue: summary + ". Model identifier \(model.model)")
+            }
+            return ProviderSectionData(
+                provider: provider,
+                title: MetricDefinition.providerName(provider),
+                metrics: metrics,
+                purposeRows: purposeRows)
+        }
+    }
+}
+
 struct ModelsView: View {
     let state: ModelsPageState
 
@@ -38,14 +173,13 @@ struct ModelsView: View {
 }
 
 private struct ModelsReportView: View {
-    let report: ModelMetricsReport
+    let report: ModelsDisplayReport
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                ForEach(HistoryProvider.allCases, id: \.self) { provider in
-                    let models = report.models.filter { $0.provider == provider }
-                    if !models.isEmpty { ProviderSection(provider: provider, models: models) }
+                ForEach(report.sections) { section in
+                    ProviderSection(section: section)
                 }
             }
             .padding(20)
@@ -55,71 +189,60 @@ private struct ModelsReportView: View {
 }
 
 private struct ProviderSection: View {
-    let provider: HistoryProvider
-    let models: [ModelMetrics]
+    let section: ModelsDisplayReport.ProviderSectionData
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(MetricDefinition.providerName(provider))
+            Text(section.title)
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 32, alignment: .top)],
                       alignment: .leading, spacing: 22) {
-                ForEach(MetricDefinition.all(for: provider)) { metric in
-                    MetricBlock(metric: metric, models: models)
+                ForEach(section.metrics) { block in
+                    MetricBlock(block: block)
                 }
             }
-            PurposeBlock(models: models)
+            PurposeBlock(rows: section.purposeRows)
         }
     }
 }
 
 private struct MetricBlock: View {
-    let metric: MetricDefinition
-    let models: [ModelMetrics]
+    let block: ModelsDisplayReport.MetricBlockData
 
     var body: some View {
-        let readings = models.map { metric.reading($0) }
-        let largest = readings.compactMap { $0?.value }.max() ?? 0
         VStack(alignment: .leading, spacing: 6) {
-            Text(metric.title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(block.title).font(.headline).accessibilityAddTraits(.isHeader)
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
-                ForEach(Array(zip(models, readings)), id: \.0.id) { model, reading in
-                    let fraction = reading.map { metric.isShare ? $0.value : largest > 0 ? $0.value / largest : 0 }
+                ForEach(block.rows) { row in
                     GridRow {
-                        ModelNameText(model: model)
-                        MetricBar(fraction: fraction)
-                        Text(reading?.text ?? metric.emptyText).monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
-                        Text(reading?.detail ?? "").monospacedDigit().foregroundStyle(Color.brandSecondaryLabel).fixedSize()
+                        Text(row.displayName).fixedSize()
+                        MetricBar(fraction: row.fraction)
+                        Text(row.valueText).monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
+                        Text(row.detailText).monospacedDigit().foregroundStyle(Color.brandSecondaryLabel).fixedSize()
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(InterfaceFormatting.modelDisplayName(model.model))
-                    .accessibilityValue(accessibilityValue(model: model, reading: reading) + ". Model identifier \(model.model)")
-                    .help("\(model.model). \(accessibilityValue(model: model, reading: reading))")
+                    .accessibilityLabel(row.accessibilityLabel)
+                    .accessibilityValue(row.accessibilityValue)
+                    .help(row.helpText)
                 }
             }
             .font(.callout)
-            if let footnote = metric.footnote {
+            if let footnote = block.footnote {
                 Text(footnote).font(.footnote).foregroundStyle(Color.brandSecondaryLabel).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
-
-    private func accessibilityValue(model: ModelMetrics, reading: MetricReading?) -> String {
-        var parts = [reading.map { [$0.text, $0.spokenDetail].filter { !$0.isEmpty }.joined(separator: ", ") } ?? metric.emptyText]
-        if model.isSmallSample {
-            parts.append("Fewer than \(ModelMetrics.reliableResponseCount.formatted()) requests, noisy")
-        }
-        return parts.joined(separator: ". ")
-    }
 }
 
-private struct ModelNameText: View {
-    let model: ModelMetrics
+private struct BarFill: Shape {
+    let fraction: Double
 
-    var body: some View {
-        let name = InterfaceFormatting.modelDisplayName(model.model)
-        Text(model.isSmallSample ? "\(name) (under \(ModelMetrics.reliableResponseCount.formatted()))" : name).fixedSize()
+    func path(in rect: CGRect) -> Path {
+        let clamped = min(max(fraction, 0), 1)
+        let width = rect.width * clamped
+        guard width > 0 else { return Path() }
+        return Path(CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height))
     }
 }
 
@@ -127,12 +250,10 @@ private struct MetricBar: View {
     let fraction: Double?
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Rectangle().fill(Color(nsColor: BrandPalette.fill))
-                if let fraction {
-                    Rectangle().fill(Color(nsColor: BrandPalette.accentFill)).frame(width: proxy.size.width * min(max(fraction, 0), 1))
-                }
+        ZStack(alignment: .leading) {
+            Rectangle().fill(Color(nsColor: BrandPalette.fill))
+            if let fraction {
+                BarFill(fraction: fraction).fill(Color(nsColor: BrandPalette.accentFill))
             }
         }
         .frame(minWidth: 40, maxWidth: .infinity, minHeight: 8, maxHeight: 8)
@@ -140,14 +261,42 @@ private struct MetricBar: View {
     }
 }
 
-private struct PurposeBlock: View {
-    let models: [ModelMetrics]
-    private static let purposes: [(InlineScriptPurpose, String, Color)] = [
-        (.editsFileInPlace, "Edits a file in place", Color(nsColor: BrandPalette.accentFill)),
-        (.writesFile, "Writes a new file", Color(nsColor: BrandPalette.honey)),
-        (.readsJSON, "Reads JSON", Color(nsColor: BrandPalette.secondaryLabel)),
-        (.other, "Other", Color(nsColor: BrandPalette.tertiaryLabel))
+private struct StackedBarSegment: Shape {
+    let start: Double
+    let share: Double
+
+    func path(in rect: CGRect) -> Path {
+        let width = max(0, rect.width * share - 1)
+        guard width > 0 else { return Path() }
+        return Path(CGRect(x: rect.minX + rect.width * start, y: rect.minY, width: width, height: rect.height))
+    }
+}
+
+private enum PurposeStyle {
+    struct Entry: Sendable {
+        let purpose: InlineScriptPurpose
+        let title: String
+    }
+
+    static let all: [Entry] = [
+        Entry(purpose: .editsFileInPlace, title: "Edits a file in place"),
+        Entry(purpose: .writesFile, title: "Writes a new file"),
+        Entry(purpose: .readsJSON, title: "Reads JSON"),
+        Entry(purpose: .other, title: "Other")
     ]
+
+    static func color(for purpose: InlineScriptPurpose) -> Color {
+        switch purpose {
+        case .editsFileInPlace: Color(nsColor: BrandPalette.accentFill)
+        case .writesFile: Color(nsColor: BrandPalette.honey)
+        case .readsJSON: Color(nsColor: BrandPalette.secondaryLabel)
+        case .other: Color(nsColor: BrandPalette.tertiaryLabel)
+        }
+    }
+}
+
+private struct PurposeBlock: View {
+    let rows: [ModelsDisplayReport.PurposeRow]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -156,10 +305,10 @@ private struct PurposeBlock: View {
                 GridRow {
                     Text("Model")
                     Color.clear.frame(height: 1).gridCellUnsizedAxes(.vertical)
-                    ForEach(Self.purposes, id: \.0) { _, title, color in
+                    ForEach(PurposeStyle.all, id: \.purpose) { entry in
                         HStack(spacing: 4) {
-                            Rectangle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
-                            Text(title)
+                            Rectangle().fill(PurposeStyle.color(for: entry.purpose)).frame(width: 8, height: 8).accessibilityHidden(true)
+                            Text(entry.title)
                         }
                         .gridColumnAlignment(.trailing)
                     }
@@ -167,20 +316,19 @@ private struct PurposeBlock: View {
                 }
                 .foregroundStyle(Color.brandSecondaryLabel)
                 .accessibilityHidden(true)
-                ForEach(models) { model in
-                    let total = model.inlinePythonPurposes.values.reduce(0, +)
+                ForEach(rows) { row in
                     GridRow {
-                        ModelNameText(model: model)
-                        stackedBar(model.inlinePythonPurposes, total: total)
-                        ForEach(Self.purposes, id: \.0) { purpose, _, _ in
-                            Text(share(model.inlinePythonPurposes[purpose] ?? 0, of: total)).monospacedDigit()
+                        Text(row.displayName).fixedSize()
+                        stackedBar(row.segments)
+                        ForEach(row.shares.indices, id: \.self) { index in
+                            Text(row.shares[index]).monospacedDigit()
                         }
-                        Text(total.formatted()).monospacedDigit()
+                        Text(row.totalText).monospacedDigit()
                     }
-                    .help(model.model)
+                    .help(row.helpText)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(InterfaceFormatting.modelDisplayName(model.model))
-                    .accessibilityValue(accessibilityValue(model, total: total) + ". Model identifier \(model.model)")
+                    .accessibilityLabel(row.accessibilityLabel)
+                    .accessibilityValue(row.accessibilityValue)
                 }
             }
             .font(.callout)
@@ -189,40 +337,16 @@ private struct PurposeBlock: View {
         }
     }
 
-    private func stackedBar(_ counts: [InlineScriptPurpose: Int], total: Int) -> some View {
-        GeometryReader { proxy in
-            HStack(spacing: 1) {
-                if total > 0 {
-                    ForEach(Self.purposes, id: \.0) { purpose, _, color in
-                        let count = counts[purpose] ?? 0
-                        if count > 0 {
-                            Rectangle().fill(color)
-                                .frame(width: max(0, proxy.size.width * Double(count) / Double(total) - 1))
-                        }
-                    }
-                }
+    private func stackedBar(_ segments: [ModelsDisplayReport.PurposeSegment]) -> some View {
+        ZStack(alignment: .leading) {
+            Rectangle().fill(Color(nsColor: BrandPalette.fill))
+            ForEach(segments) { segment in
+                StackedBarSegment(start: segment.start, share: segment.share)
+                    .fill(PurposeStyle.color(for: segment.purpose))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: BrandPalette.fill))
         }
         .frame(minWidth: 80, maxWidth: .infinity, minHeight: 8, maxHeight: 8)
         .clipShape(RoundedRectangle(cornerRadius: 2))
-    }
-
-    private func share(_ count: Int, of total: Int) -> String {
-        total > 0 ? (Double(count) / Double(total)).formatted(.percent.precision(.fractionLength(0))) : "No data"
-    }
-
-    private func accessibilityValue(_ model: ModelMetrics, total: Int) -> String {
-        guard total > 0 else { return "No inline Python" }
-        var parts = Self.purposes.map { purpose, title, _ in
-            "\(title) \(share(model.inlinePythonPurposes[purpose] ?? 0, of: total))"
-        }
-        parts.append("\(total.formatted()) scripts")
-        if model.isSmallSample {
-            parts.append("Fewer than \(ModelMetrics.reliableResponseCount.formatted()) requests, noisy")
-        }
-        return parts.joined(separator: ", ")
     }
 }
 

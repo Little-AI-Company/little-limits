@@ -1116,3 +1116,15 @@ Packaged demo app on the M4, macOS 26.7.3, Apple silicon, after the five commits
 | `b3ded57` on Parker's M1, macOS 27.0.1, Apple silicon: `git diff --check`, `swift test`, `scripts/package_app.sh`, `codesign --verify --strict` | All passed: 47, 15, 75 and 16 tests; the packaged app is valid on disk and satisfies its Designated Requirement. This is the check `push_main.sh` skipped because `/Volumes/Claude` was not mounted on the M4. |
 
 Not verified: the account page and add-account sheet (no demo route; checked by reading the code), VoiceOver, keyboard paths, the minimum window size, macOS 14 runtime, Intel, the status item strip, and Forecast below the fold, which no capture shows.
+
+## 2026-12-01 instant Models page
+
+Local Release build packaged on the M4 Pro (macOS 26.7.3) with `CODE_SIGN_IDENTITY=- scripts/package_app.sh` and verified on Apple M1 Max (macOS 27.2.1). `codesign --verify --deep --strict --verbose=2` passed on `dist/Little Limits.app`.
+
+| Check | Result |
+| --- | --- |
+| `swift test` on M4 Pro (macOS 26.7.3) | Passed across all targets, including all 15 `UsageHistoryStoreTests` and 16 `AIUsageStatsTests`. |
+| Release query benchmark on a local copy of `history.sqlite` (333,151 `modelResponse` rows, 259,880 `shellCommand` rows, 21 models; Apple M1 Max, macOS 27.2.1) | Baseline 7-query `ModelMetricsQuery.fetch`: 3.382 s. New single-pass cold compute plus cache write: 0.342 s. New `cachedModelMetrics()` sync cache hit: 0.82 ms. New `modelMetrics()` async cache hit: 0.65 ms. All 21 models matched on counts, ratios, inline Python purposes, date range, and distributions. |
+| `open -n "dist/Little Limits.app" --args --demo --show-home --show-models` | Inspected window capture on macOS 27.2.1: Models sidebar selection, subtitle (`Demo data · Aug 3, 2026 to Dec 1, 2026`), `Shape`-based metric bars, aligned numbers, footnotes, and scroll layout rendered cleanly. |
+
+Not verified: Developer ID signing and notarization, VoiceOver speech on the Models page, live log ingestion refresh timing while the Models page is open, and Intel or macOS 14 and 15 runtime.

@@ -28,8 +28,10 @@ final class ApplicationModel {
     private(set) var awaitingCodexSignIns: Set<UUID> = []
     let historyDatabase: HistoryDatabase?
     let historyDatabaseError: String?
+    private(set) var cachedModelMetrics: ModelMetricsReport?
     private let logIngestor: LogIngestor?
     private var logIngestion: Task<Void, Never>?
+    private var modelMetricsWarmup: Task<Void, Never>?
     private var digestWrite: Task<Void, Never>?
     var onChange: (() -> Void)?
     var onError: ((String) -> Void)?
@@ -100,11 +102,33 @@ final class ApplicationModel {
             if let failure = summary.lastFailure {
                 Self.logger.error("Could not read a log file: \(failure, privacy: .private)")
             }
+            if summary.responses > 0 || summary.commands > 0 {
+                if let report = try? await historyDatabase.modelMetrics() {
+                    await self?.recordCachedModelMetrics(report)
+                }
+            }
             await self?.finishLogIngestion()
         }
     }
 
     private func finishLogIngestion() { logIngestion = nil }
+
+    func recordCachedModelMetrics(_ report: ModelMetricsReport) {
+        cachedModelMetrics = report
+    }
+
+    private func warmModelMetrics() {
+        guard !isDemo, let historyDatabase, modelMetricsWarmup == nil else { return }
+        modelMetricsWarmup = Task.detached(priority: .utility) { [weak self] in
+            let report = try? await historyDatabase.modelMetrics()
+            await self?.finishModelMetricsWarmup(report)
+        }
+    }
+
+    private func finishModelMetricsWarmup(_ report: ModelMetricsReport?) {
+        modelMetricsWarmup = nil
+        if let report { cachedModelMetrics = report }
+    }
 
     private func writeLimitsDigest(now: Date = Date()) {
         guard !isDemo else { return }
@@ -243,6 +267,7 @@ final class ApplicationModel {
             message = nil
             convertLegacyMenuBarChoice()
             writeLimitsDigest()
+            warmModelMetrics()
         } catch {
             message = "Could not load accounts: \(error.localizedDescription)"
         }
