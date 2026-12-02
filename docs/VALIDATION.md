@@ -2,6 +2,22 @@
 
 This file records observed results, not intended behavior. Update the tested revision and relevant checks when the implementation changes.
 
+## Google Antigravity support, December 1, 2026
+
+Packaged with `scripts/package_app.sh` (ad hoc signed) on Parker's M1 Max, macOS 27.2.1 (`26B131`), across `372c8a9`, `d12d8f7`, `b840530`, and `c4569e6`. Google account creation and Antigravity transcript ingestion remain off by default (`GoogleSupportEnabled`) until a reader release ships; checks exercised the surfaces with `--demo-google` and isolated `/tmp` fixtures without modifying stored user accounts.
+
+| Check | Result |
+| --- | --- |
+| `scripts/push_main.sh --package` at `c4569e6` | Full `swift test` and Release packaging passed on the pushed tree; `codesign --verify --deep --strict` and `plutil -lint` succeeded on `dist/Little Limits.app`, `UsageCapture`, and `little-limits`. Bundled `ProviderIcons` contains `google.png` and `google.svg` alongside `claude` and `codex`. |
+| `UsageCapture --provider google` on a sample `agy` status-line payload | Wrote `Captures/<uuid>.json` with `gemini-5h` (`12%` used, `300` min), `gemini-weekly` (`26%` used, `10080` min), `planName: "Pro"`, and normalized email. |
+| `Contents/Helpers/little-limits status` and `little-limits mcp` on a Google digest | `status` printed `Google · studio@example.invalid (Google)  74%  Sun 2am  88%  10pm` and `Use now, Google: studio. 74% of the week left. The only current Google account with room.` `tools/list` exposed `["claude","codex","google"]` on `limits_overview` and `pick_account`; `pick_account` with `{"provider":"google"}` returned the structured pick. |
+| `--demo --demo-home --demo-google --show-home` | Sidebar showed `G Google developer` (`66% left · Weekly`) with the monochrome template `G` icon. Home `Account Usage` rendered `Google developer Pro`, `82% left` (`5-hour`), `66% left` (`Weekly`, `Under pace`), `91% left` (`Weekly · Gemini Flash`), and `Not supported` under `Earned resets`. Account detail showed `Google · Pro`, the three windows, `Google AI credits: Unavailable` with `Manual balance`, `Reconnect...`, `Billing`, and `Configuration: /Example/antigravity-cli`. |
+| `--demo --demo-google --show-home --show-models` | `Models` loaded demo history (`Aug 3, 2026 to Dec 1, 2026`) with `Claude`, `Codex`, and `Google` sections (`Gemini 4 Carbon High`, `Gemini 4 Argon`, `Gemini 3.5 Flash`). |
+| `--demo --demo-google --show-settings` | `Settings` focused `Launch at login` on open, showed `Google: Allow Google accounts and Antigravity model history` checked, and aligned `Antigravity CLI` (`agy mcp add little-limits -- '<helper>' mcp`) with `Copy Command` in `AI assistants`. |
+| `--demo --demo-empty --show-home` with and without `--demo-google` | Default empty Home showed only `Add Claude Account...` and `Add Codex Account...` with `"Claude and Codex"` copy; adding `--demo-google` showed `Add Google Account...` and `"Claude, Codex, and Google"` copy. |
+
+Not verified: a live `agy` status-line callback against a signed-in Google account in `~/.gemini/antigravity-cli/settings.json`, choosing a second Antigravity directory through `NSOpenPanel` by click, dark appearance, Reduce Motion, and Intel runtime.
+
 ## Design crit and bug hunt before the next release, November 2, 2026
 
 Design crit in two rounds ([round 1](design/crits/2026-11-02-round1.md), [round 2](design/crits/2026-11-02-round2.md)) on the packaged app, demo fixtures only, M1 Max on macOS 27. Eight findings, none above severity 2, all fixed and rechecked in the packaged app; round 3 was not needed.

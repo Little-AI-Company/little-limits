@@ -1,6 +1,6 @@
 # Product scope
 
-Little Limits shows the available Claude and Codex usage state for several accounts in a small native macOS menu bar panel, and keeps a local record of that usage that the user owns. The [usage analytics plan](USAGE-ANALYTICS-PLAN.md) defines the history, forecast, and model behavior features.
+Little Limits shows the available Claude, Codex, and Google usage state for several accounts in a small native macOS menu bar panel, and keeps a local record of that usage that the user owns. The [usage analytics plan](USAGE-ANALYTICS-PLAN.md) defines the history, forecast, and model behavior features.
 
 ## Information to show
 
@@ -14,7 +14,7 @@ Unknown, unsupported, failed, and stale readings must remain recognizable. A mis
 
 ## Usage history
 
-The app records every successful quota reading and reads local Claude Code and Codex logs on this Mac. Home shows a remaining-quota forecast; the Models page shows per-model behavior. History stays in a local database. Logs yield derived facts only: counts, lengths, categories, and argument-free program names. Prompts, replies, tool output, file contents, and command text are never stored. Behavior metrics are grouped by model, never by account. Gaps in history remain gaps.
+The app records every successful quota reading and reads local Claude Code, Codex, and Antigravity logs on this Mac. Home shows a remaining-quota forecast; the Models page shows per-model behavior. History stays in a local database. Logs yield derived facts only: counts, lengths, categories, and argument-free program names. Prompts, replies, tool output, file contents, and command text are never stored. Behavior metrics are grouped by model, never by account. Gaps in history remain gaps.
 
 ## Sources and account isolation
 
@@ -27,6 +27,8 @@ Existing Claude Code status-line capture profiles remain supported. Capture belo
 Retain provider-reported inactive quotas as non-current data. Label them inactive and exclude them from current percentages, measured-reading state, and quota-reset freshness decisions. Missing activity flags retain their existing current behavior.
 
 Codex subscription readings come from the installed Codex CLI's app-server interface. The app creates a separate `CODEX_HOME` for each account and supplies a login command for that directory. Credentials remain under the Codex CLI's authentication ownership. Monitoring must not copy refresh credentials or replace the default CLI account.
+
+Google subscription readings come from the Antigravity CLI (`agy`) status-line hook in the selected configuration directory (`~/.gemini/antigravity-cli` by default). The helper preserves any existing user command, sets `stack_with_default: true` when no prior command existed, stores quota and plan fields only, and binds the profile to the first observed account email. In accordance with Google's Antigravity Terms of Service, Little Limits never reads Antigravity OAuth credentials, modifies the Antigravity runtime, or probes internal language-server endpoints. Adding Google accounts and reading Antigravity transcripts stay behind a default-off setting until a release with Google readers has shipped, keeping `accounts.json` revertible.
 
 The experimental Claude Console connection reads billing data using the account's isolated browser session. Its private Console endpoints are not a supported public API. Keep purchased balances separate from individual promotional grants, retain currencies and grant expiries, and display grant scope rather than assuming every promotion is a subscription grant. Console access is separate from the subscription OAuth grant and legacy status-line capture.
 
