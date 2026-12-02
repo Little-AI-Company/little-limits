@@ -244,6 +244,11 @@ enum HomeInterfaceFormatting {
     static let emptyPeriodText = "No reported resets in this period."
     static let addAccountTitle = "Add an Account"
     static let addAccountMessage = "See how much is left on each Claude and Codex account, and when it resets."
+    static func addAccountMessage(includesGoogle: Bool) -> String {
+        includesGoogle
+            ? "See how much is left on each Claude, Codex, and Google account, and when it resets."
+            : addAccountMessage
+    }
     static let loadingMessage = "Loading accounts…"
     static let loadErrorTitle = "Accounts Could Not Be Loaded"
     static let loadErrorMessage = "Your saved accounts were not changed."

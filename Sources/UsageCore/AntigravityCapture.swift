@@ -140,8 +140,8 @@ public struct AntigravityQuotaCapture: Codable, Sendable, Equatable {
     }
 }
 
-enum AntigravityCaptureInstallation {
-    static var defaultConfigurationURL: URL {
+public enum AntigravityCaptureInstallation {
+    public static var defaultConfigurationURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
     }

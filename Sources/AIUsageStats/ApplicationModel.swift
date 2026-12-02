@@ -60,6 +60,9 @@ final class ApplicationModel {
         legacyMenuBarHiddenAccountIDs = Set(legacy.compactMap(UUID.init(uuidString:)))
         menuBarPrefersUseFirst = defaults.bool(forKey: Self.menuBarUseFirstKey)
         menuBarColorsLowNumbers = defaults.bool(forKey: Self.menuBarColorsLowNumbersKey)
+        googleSupportEnabled = isDemo
+            ? CommandLine.arguments.contains("--demo-google")
+            : defaults.bool(forKey: Self.googleSupportEnabledKey)
     }
 
     nonisolated private static let logger = Logger(subsystem: "com.parkerrex.ai-usage-stats", category: "History")
@@ -75,7 +78,7 @@ final class ApplicationModel {
     }
 
     private func recordHistory() {
-        guard let historyDatabase, let logIngestor else { return }
+        guard let historyDatabase else { return }
         let readings = profiles.flatMap { profile in
             snapshots[profile.id].map { Self.quotaReadings(profile: profile, snapshot: $0) } ?? []
         }
@@ -84,15 +87,25 @@ final class ApplicationModel {
                 Self.logger.error("Could not save quota history: \(error.localizedDescription, privacy: .public)")
             }
         }
-        guard logIngestion == nil else { return }
+        ingestLogs()
+    }
+
+    func ingestLogs() {
+        guard let historyDatabase, let logIngestor, logIngestion == nil else { return }
         let codexAccounts = profiles.compactMap { profile -> CodexAccountLink? in
             guard profile.source == .codexCLI || profile.source == .codexDefaultLogin,
                   let providerAccountID = profile.providerAccountID else { return nil }
             return CodexAccountLink(accountID: profile.id, providerAccountID: providerAccountID)
         }
+        let includeGoogle = googleSupportEnabled
+        let googleDirectories = profiles.compactMap { profile -> URL? in
+            guard profile.provider == .google, let path = profile.sourcePath else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
         logIngestion = Task.detached(priority: .utility) { [weak self] in
             let started = ContinuousClock.now
-            let summary = await logIngestor.ingest(codexAccounts: codexAccounts)
+            let summary = await logIngestor.ingest(codexAccounts: codexAccounts, includeGoogle: includeGoogle,
+                                                   googleAppDataDirectories: googleDirectories)
             let duration = ContinuousClock.now - started
             if summary.filesRead > 0 { Self.logger.notice("""
                 Read \(summary.filesRead) log files (\(summary.filesUnchanged) unchanged, \(summary.filesFailed) failed) \
@@ -178,6 +191,28 @@ final class ApplicationModel {
     private var menuBarPrefersUseFirst: Bool
     private static let menuBarColorsLowNumbersKey = "MenuBarColorsLowNumbers"
     private(set) var menuBarColorsLowNumbers: Bool
+    private static let googleSupportEnabledKey = "GoogleSupportEnabled"
+    private(set) var googleSupportEnabled: Bool
+
+    var allowsGoogleAccounts: Bool {
+        googleSupportEnabled || profiles.contains { $0.provider == .google }
+    }
+
+    var availableProviders: [Provider] {
+        allowsGoogleAccounts ? Provider.allCases : [.claude, .codex]
+    }
+
+    func setGoogleSupportEnabled(_ enabled: Bool) {
+        guard googleSupportEnabled != enabled else { return }
+        googleSupportEnabled = enabled
+        if !isDemo { UserDefaults.standard.set(enabled, forKey: Self.googleSupportEnabledKey) }
+        if isDemo {
+            Task { await load() }
+        } else {
+            if enabled { ingestLogs() }
+            onChange?()
+        }
+    }
 
     var menuBarAccountIDs: Set<UUID>? { chosenMenuBarAccountIDs }
 
@@ -252,11 +287,13 @@ final class ApplicationModel {
                 profiles = DemoFixtures.stateProfiles
                 snapshots = Dictionary(uniqueKeysWithValues: DemoFixtures.stateSnapshots.map { ($0.profileID, $0) })
             } else if CommandLine.arguments.contains("--demo-home") {
-                profiles = DemoFixtures.homeProfiles
-                snapshots = Dictionary(uniqueKeysWithValues: DemoFixtures.homeSnapshots.map { ($0.profileID, $0) })
+                profiles = DemoFixtures.homeProfiles + (googleSupportEnabled ? [DemoFixtures.googleDemoProfile] : [])
+                let items = DemoFixtures.homeSnapshots + (googleSupportEnabled ? [DemoFixtures.googleDemoSnapshot()] : [])
+                snapshots = Dictionary(uniqueKeysWithValues: items.map { ($0.profileID, $0) })
             } else {
-                profiles = DemoFixtures.profiles
-                snapshots = Dictionary(uniqueKeysWithValues: DemoFixtures.snapshots.map { ($0.profileID, $0) })
+                profiles = DemoFixtures.profiles + (googleSupportEnabled ? [DemoFixtures.googleDemoProfile] : [])
+                let items = DemoFixtures.snapshots + (googleSupportEnabled ? [DemoFixtures.googleDemoSnapshot()] : [])
+                snapshots = Dictionary(uniqueKeysWithValues: items.map { ($0.profileID, $0) })
             }
             onChange?()
             return
@@ -273,6 +310,7 @@ final class ApplicationModel {
             convertLegacyMenuBarChoice()
             writeLimitsDigest()
             warmModelMetrics()
+            if googleSupportEnabled { ingestLogs() }
         } catch {
             message = "Could not load accounts: \(error.localizedDescription)"
         }
@@ -402,8 +440,38 @@ final class ApplicationModel {
             }
             return
         }
+        if provider == .google {
+            guard !isDemo, !isChangingAccounts, !isRefreshing else { return }
+            isChangingAccounts = true
+            onChange?()
+            Task { [weak self, service] in
+                guard let self else { return }
+                var addedID: UUID?
+                do {
+                    let profile = try await service.importAntigravityCLI(label: label, configurationURL: configurationURL)
+                    addedID = profile.id
+                    await load()
+                    completedAccountChanges += 1
+                } catch {
+                    onError?(error.localizedDescription)
+                }
+                isChangingAccounts = false
+                onChange?()
+                if let addedID {
+                    onShowAccount?(addedID)
+                    refreshAccount(addedID)
+                }
+            }
+            return
+        }
         changeAccounts { service in
             _ = try await service.importClaudeCLI(label: label, configurationURL: configurationURL)
+        }
+    }
+
+    func reconnectGoogleAccount(_ id: UUID, configurationURL: URL? = nil) {
+        changeAccounts { service in
+            _ = try await service.reconnectAntigravityCLI(id: id, configurationURL: configurationURL)
         }
     }
 

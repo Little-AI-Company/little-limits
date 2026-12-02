@@ -44,8 +44,8 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         home = HomeViewController(model: model)
         models = ModelsViewController(model: model)
         detail = AccountDetailViewController(model: model)
-        settings = GeneralSettingsViewController(storesIconChoice: !model.isDemo, morningDigest: morningDigest,
-                                                 quotaAlerts: quotaAlerts)
+        settings = GeneralSettingsViewController(model: model, storesIconChoice: !model.isDemo,
+                                                 morningDigest: morningDigest, quotaAlerts: quotaAlerts)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.windowDefaultSize),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -337,8 +337,11 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     func reconnectAccount(id: UUID) {
         guard canModifyAccounts, window?.attachedSheet == nil,
               let profile = model.profiles.first(where: { $0.id == id }) else { return }
-        if profile.provider == .claude { onClaudeConnection?(id, InterfaceFormatting.accountIdentity(profile)) }
-        else { model.signInCodex(id) }
+        switch profile.provider {
+        case .claude: onClaudeConnection?(id, InterfaceFormatting.accountIdentity(profile))
+        case .codex: model.signInCodex(id)
+        case .google: model.reconnectGoogleAccount(id)
+        }
     }
 
     private func setSection(_ newSection: Section) {
@@ -569,15 +572,46 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     private func presentAddAccountSheet(provider: Provider) {
         guard canModifyAccounts, isAccountLoadComplete(), !model.hasAccountLoadFailure,
               let window, window.attachedSheet == nil else { return }
-        AddAccountSheetController(provider: provider).present(in: window) { [weak self] provider in
+        AddAccountSheetController(provider: provider, availableProviders: model.availableProviders).present(in: window) { [weak self] provider in
             self?.beginAccountConnection(provider)
         }
     }
 
     private func beginAccountConnection(_ provider: Provider) {
         guard canModifyAccounts, isAccountLoadComplete(), !model.hasAccountLoadFailure else { return }
-        if provider == .claude { onClaudeConnection?(nil, "Claude Account") }
-        else { model.importAccount(provider: provider, label: "Codex Account") }
+        switch provider {
+        case .claude:
+            onClaudeConnection?(nil, "Claude Account")
+        case .codex:
+            model.importAccount(provider: .codex, label: "Codex Account")
+        case .google:
+            let defaultPath = AntigravityCaptureInstallation.defaultConfigurationURL
+                .standardizedFileURL.resolvingSymlinksInPath().path
+            if !model.profiles.contains(where: { $0.provider == .google && $0.sourcePath == defaultPath }) {
+                model.importAccount(provider: .google, label: "Google Account")
+            } else {
+                chooseAntigravityDirectory()
+            }
+        }
+    }
+
+    private func chooseAntigravityDirectory() {
+        guard let window, window.attachedSheet == nil else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini", isDirectory: true)
+        panel.prompt = "Connect"
+        panel.message = "Choose the Antigravity CLI configuration directory for this Google account."
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                self?.model.importAccount(provider: .google, label: "Google Account", configurationURL: url)
+            }
+        }
     }
 
     func windowWillBeginSheet(_ notification: Notification) { updateRemoveAvailability() }

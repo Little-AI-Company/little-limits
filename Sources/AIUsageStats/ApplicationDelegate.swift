@@ -7,6 +7,8 @@ import UsageHistory
 final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let model = ApplicationModel(isDemo: CommandLine.arguments.contains("--demo")
         || CommandLine.arguments.contains("--demo-home")
+        || CommandLine.arguments.contains("--demo-empty")
+        || CommandLine.arguments.contains("--demo-google")
         || CommandLine.arguments.contains("--demo-reading-states")
         || CommandLine.arguments.contains("--demo-states"))
     private let notifications = LocalNotifications()
@@ -437,6 +439,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     @objc private func addClaudeAccount(_ sender: Any?) { addAccount(.claude) }
     @objc private func addCodexAccount(_ sender: Any?) { addAccount(.codex) }
+    @objc private func addGoogleAccount(_ sender: Any?) { addAccount(.google) }
     private func addAccount(_ provider: Provider) {
         guard accountsLoaded, !model.hasAccountLoadFailure, !model.isDemo,
               !model.isRefreshing, !model.isChangingAccounts else { return }
@@ -461,7 +464,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         switch menuItem.action {
         case #selector(refreshAllAccounts(_:)):
             return accountsLoaded && !model.profiles.isEmpty && !model.isDemo && !model.isRefreshing && !model.isChangingAccounts
-        case #selector(addClaudeAccount(_:)), #selector(addCodexAccount(_:)):
+        case #selector(addClaudeAccount(_:)), #selector(addCodexAccount(_:)), #selector(addGoogleAccount(_:)):
             return accountsLoaded && !model.hasAccountLoadFailure && !model.isDemo
                 && !model.isRefreshing && !model.isChangingAccounts
         case #selector(reloadAccounts(_:)):
@@ -708,6 +711,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if includeSetup {
             menu.addItem(command(title: "Add Claude Account…", action: #selector(addClaudeAccount(_:))))
             menu.addItem(command(title: "Add Codex Account…", action: #selector(addCodexAccount(_:))))
+            if model.allowsGoogleAccounts {
+                menu.addItem(command(title: "Add Google Account…", action: #selector(addGoogleAccount(_:))))
+            }
             menu.addItem(.separator())
         }
         if includeRefresh { menu.addItem(command(title: model.isRefreshing ? "Refreshing…" : "Refresh All", action: #selector(refreshAllAccounts(_:)), key: "r")) }

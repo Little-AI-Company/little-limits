@@ -59,6 +59,24 @@ public enum DemoFixtures {
                        providerAccountID: "home-codex-personal", providerEmail: "codex@example.invalid")
     ]
 
+    public static let googleDemoProfile = AccountProfile(
+        id: UUID(uuidString: "00000000-0000-0000-0000-000000000015")!,
+        provider: .google, label: "Personal", source: .demo,
+        providerAccountID: "developer@example.invalid", providerEmail: "developer@example.invalid",
+        sourcePath: "/Example/antigravity-cli")
+
+    public static func googleDemoSnapshot(now: Date = Date()) -> AccountSnapshot {
+        AccountSnapshot(profileID: googleDemoProfile.id, fetchedAt: now, windows: [
+            UsageWindow(id: "gemini-5h", title: "5 hours", utilizationPercent: 18,
+                        resetsAt: now.addingTimeInterval(3 * 3_600), windowDurationMinutes: 300),
+            UsageWindow(id: "gemini-weekly", title: "7 days", utilizationPercent: 34,
+                        resetsAt: now.addingTimeInterval(4 * 86_400), windowDurationMinutes: 10_080),
+            UsageWindow(id: "gemini-flash-weekly", title: "7 days (Gemini Flash)", utilizationPercent: 9,
+                        resetsAt: now.addingTimeInterval(4 * 86_400), windowDurationMinutes: 10_080)
+        ], credits: UsageService.unavailableCredits(for: .google), state: .available,
+        detail: "Fictional demonstration data.", planName: "Pro")
+    }
+
     public static var homeSnapshots: [AccountSnapshot] {
         let now = Date()
         return homeDemonstrations(at: now).map { demonstration in

@@ -21,6 +21,7 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
     private let state = ModelsPageState()
     private var displayedReport: ModelMetricsReport?
     private var demoDatabase: HistoryDatabase?
+    private var demoIncludesGoogle: Bool?
     private var observation: Task<Void, Never>?
     var onToolbarStateChange: (() -> Void)?
 
@@ -96,9 +97,13 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
 
     private func database() async throws -> HistoryDatabase? {
         guard model.isDemo else { return model.historyDatabase }
-        if let demoDatabase { return demoDatabase }
-        let created = try await Task.detached(priority: .userInitiated) { try ModelsDemoHistory.makeDatabase() }.value
+        let includeGoogle = model.googleSupportEnabled
+        if let demoDatabase, demoIncludesGoogle == includeGoogle { return demoDatabase }
+        let created = try await Task.detached(priority: .userInitiated) {
+            try ModelsDemoHistory.makeDatabase(includeGoogle: includeGoogle)
+        }.value
         demoDatabase = created
+        demoIncludesGoogle = includeGoogle
         return created
     }
 }
@@ -132,7 +137,7 @@ final class ModelsSidebarCellView: NSTableCellView {
             image.heightAnchor.constraint(equalToConstant: 16)
         ])
         setAccessibilityLabel("Models")
-        setAccessibilityHelp("Show how each Claude and Codex model behaves, from local logs.")
+        setAccessibilityHelp("Show how each Claude, Codex, and Google model behaves, from local logs.")
     }
 
     required init?(coder: NSCoder) { nil }

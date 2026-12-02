@@ -132,14 +132,14 @@ struct MCPServer {
                                   "text": .string(text)]]]
         case "prompts/list":
             return ["prompts": [["name": "where-are-my-limits", "title": "Where are my limits",
-                                 "description": "Ask where each Claude and Codex account stands and which one to use now."]]]
+                                 "description": "Ask where each Claude, Codex, and Google account stands and which one to use now."]]]
         case "prompts/get":
             guard params["name"]?.string == "where-are-my-limits" else {
                 throw Failure(code: -32602, message: "Unknown prompt: \(params["name"]?.string ?? "none")")
             }
-            return ["description": "Where each Claude and Codex account stands",
+            return ["description": "Where each Claude, Codex, and Google account stands",
                     "messages": [["role": "user", "content": ["type": "text", "text": """
-                        Where are my Claude and Codex accounts at? Call the little-limits limits_overview tool, then show me the table \
+                        Where are my Claude, Codex, and Google accounts at? Call the little-limits limits_overview tool, then show me the table \
                         and the Use now lines. Say plainly which accounts are stale or need sign-in, and how old the reading is. \
                         Quote percentages as what is left, never as what is used.
                         """]]]]
@@ -158,8 +158,8 @@ struct MCPServer {
 
     private var instructions: String {
         """
-        Little Limits reports what is left on each Claude and Codex subscription account on this Mac, when each window resets, \
-        earned resets with each expiry, Claude API credits, Codex credits, and which account to use now. Every number is what is left, never what is used. \
+        Little Limits reports what is left on each Claude, Codex, and Google subscription account on this Mac, when each window resets, \
+        earned resets with each expiry, Claude API credits, Codex credits, Google AI credits, and which account to use now. Every number is what is left, never what is used. \
         Answers come from the file the Little Limits app writes after each refresh; check as_of, age_minutes and stale before \
         treating a value as current. A null value is unknown, never zero. The tools are read-only and never refresh, buy, or reset anything.
         """
@@ -180,11 +180,11 @@ struct MCPServer {
         case apiCredits = "api_credits"
 
         var definition: JSONValue {
-            let provider: JSONValue = ["type": "string", "enum": ["claude", "codex"]]
+            let provider: JSONValue = ["type": "string", "enum": .array(Provider.allCases.map { .string($0.rawValue) })]
             let (title, description, schema): (String, String, JSONValue) = switch self {
             case .limitsOverview:
                 ("Limits overview",
-                 "Where are my accounts at: weekly and 5-hour quota left on every Claude and Codex account, when each resets, earned resets, Claude API credits, Codex credits, and which account to use now.",
+                 "Where are my accounts at: weekly and 5-hour quota left on every Claude, Codex, and Google account, when each resets, earned resets, Claude API credits, Codex credits, Google AI credits, and which account to use now.",
                  ["type": "object", "properties": ["provider": provider]])
             case .pickAccount:
                 ("Pick an account",

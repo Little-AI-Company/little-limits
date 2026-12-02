@@ -5,12 +5,12 @@ func usage() -> String {
     """
     Usage: little-limits [status [--json] | mcp] [--digest <path>]
 
-      status          Print what is left on each Claude and Codex account, when it resets,
+      status          Print what is left on each Claude, Codex, and Google account, when it resets,
                       and which account to use now. This is the default.
       status --json   Print the limits file Little Limits writes after each refresh, checked
                       against the clock, with age_minutes and stale added.
       mcp             Run a read-only MCP server on standard input and output for
-                      Claude Code, Codex CLI and Claude Desktop.
+                      Claude Code, Codex CLI, Antigravity CLI, and Claude Desktop.
       --digest <path> Read this limits file instead of the one Little Limits writes.
 
     Nothing here refreshes an account or contacts a provider. Answers come from the file

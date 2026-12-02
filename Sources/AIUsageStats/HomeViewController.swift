@@ -57,6 +57,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
     private let stateDetail = NSTextField(wrappingLabelWithString: "")
     private let addClaudeButton = NSButton(title: "Add Claude Account…", target: nil, action: nil)
     private let addCodexButton = NSButton(title: "Add Codex Account…", target: nil, action: nil)
+    private let addGoogleButton = NSButton(title: "Add Google Account…", target: nil, action: nil)
     private let addButtons = NSStackView()
     private let retryButton = NSButton(title: "Retry Loading Accounts", target: nil, action: nil)
     private let demoLabel = NSTextField(labelWithString: "Example accounts")
@@ -150,8 +151,10 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         stateDetail.preferredMaxLayoutWidth = 480
         addButtons.orientation = .horizontal
         addButtons.spacing = 12
+        addButtons.detachesHiddenViews = true
         addButtons.addArrangedSubview(addClaudeButton)
         addButtons.addArrangedSubview(addCodexButton)
+        addButtons.addArrangedSubview(addGoogleButton)
         for item in [stateTitle, stateMessage, stateDetail, addButtons, retryButton] {
             stateStack.addArrangedSubview(item)
         }
@@ -511,6 +514,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
 
     @objc private func addClaudeAccount(_ sender: Any?) { requestAccount(.claude, sender: sender) }
     @objc private func addCodexAccount(_ sender: Any?) { requestAccount(.codex, sender: sender) }
+    @objc private func addGoogleAccount(_ sender: Any?) { requestAccount(.google, sender: sender) }
 
     private func requestAccount(_ provider: Provider, sender: Any?) {
         if let onAddAccount {
@@ -539,6 +543,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         bind(retryButton, action: #selector(retryLoad(_:)), help: "Try loading accounts again.")
         bind(addClaudeButton, action: #selector(addClaudeAccount(_:)), help: "Sign in to a Claude account.")
         bind(addCodexButton, action: #selector(addCodexAccount(_:)), help: "Add a Codex account signed in with the Codex CLI.")
+        bind(addGoogleButton, action: #selector(addGoogleAccount(_:)), help: "Add a Google account from Antigravity CLI.")
         styleMainAction(addClaudeButton)
         styleMainAction(retryButton)
         emptyPeriodLabel.font = .systemFont(ofSize: 13)
@@ -590,11 +595,13 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         } else if !hasAccounts {
             stateTitle.isHidden = false
             stateTitle.stringValue = HomeInterfaceFormatting.addAccountTitle
-            stateMessage.stringValue = HomeInterfaceFormatting.addAccountMessage
+            stateMessage.stringValue = HomeInterfaceFormatting.addAccountMessage(includesGoogle: model.allowsGoogleAccounts)
             stateDetail.isHidden = true
             addButtons.isHidden = false
+            addGoogleButton.isHidden = !model.allowsGoogleAccounts
             addClaudeButton.isEnabled = canChange
             addCodexButton.isEnabled = canChange
+            addGoogleButton.isEnabled = canChange
             retryButton.isHidden = true
         }
         stateStack.setCustomSpacing(stateDetail.isHidden ? 20 : 4, after: stateMessage)

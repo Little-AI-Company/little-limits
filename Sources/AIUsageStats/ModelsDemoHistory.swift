@@ -49,6 +49,21 @@ enum ModelsDemoHistory {
                 inlineJavaScriptShare: 0.004, savedScriptShare: 0.02, scriptLines: 14)
     ]
 
+    private static let googleProfiles: [Profile] = [
+        Profile(provider: .google, model: "gemini-4-carbon-high", responses: 6_800, tokensPerSecond: 78, stepsPerTurn: 8,
+                thinkingShare: 0.44, parallelShare: 0.36, unknownUsageShare: 0.12, grepShare: 0.04,
+                headOrTailShare: 0.24, gitStatusPerCommit: 1.9, commandLength: 135, inlinePythonShare: 0.05,
+                inlineJavaScriptShare: 0.008, savedScriptShare: 0.015, scriptLines: 17),
+        Profile(provider: .google, model: "gemini-4-argon", responses: 5_200, tokensPerSecond: 124, stepsPerTurn: 6,
+                thinkingShare: 0.28, parallelShare: 0.29, unknownUsageShare: 0.1, grepShare: 0.07,
+                headOrTailShare: 0.29, gitStatusPerCommit: 2.3, commandLength: 112, inlinePythonShare: 0.04,
+                inlineJavaScriptShare: 0.006, savedScriptShare: 0.012, scriptLines: 13),
+        Profile(provider: .google, model: "gemini-3.5-flash", responses: 1_600, tokensPerSecond: 142, stepsPerTurn: 5,
+                thinkingShare: 0.19, parallelShare: 0.18, unknownUsageShare: 0.15, grepShare: 0.11,
+                headOrTailShare: 0.33, gitStatusPerCommit: 2.7, commandLength: 98, inlinePythonShare: 0.03,
+                inlineJavaScriptShare: 0.004, savedScriptShare: 0.01, scriptLines: 11)
+    ]
+
     private static let purposes: [(InlineScriptPurpose, Double)] = [
         (.editsFileInPlace, 0.38), (.writesFile, 0.17), (.readsJSON, 0.27), (.other, 0.18)
     ]
@@ -58,7 +73,7 @@ enum ModelsDemoHistory {
     ]
     private static let historyDays = 120.0
 
-    static func makeDatabase() throws -> HistoryDatabase {
+    static func makeDatabase(includeGoogle: Bool = false) throws -> HistoryDatabase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AIUsageStatsDemoHistory")
         try? FileManager.default.removeItem(at: directory)
         let database = try HistoryDatabase(url: directory.appendingPathComponent("history.sqlite"))
@@ -66,7 +81,7 @@ enum ModelsDemoHistory {
         var responses: [ModelResponse] = []
         var commands: [ShellCommandRecord] = []
         let end = Date()
-        for profile in profiles {
+        for profile in profiles + (includeGoogle ? googleProfiles : []) {
             generate(profile, end: end, generator: &generator, responses: &responses, commands: &commands)
         }
         try database.pool.write { db in

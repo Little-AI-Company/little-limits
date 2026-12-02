@@ -1,8 +1,10 @@
 import AppKit
 import ServiceManagement
+import UsageCore
 
 @MainActor
 final class GeneralSettingsViewController: NSViewController {
+    private let model: ApplicationModel
     private let loginButton = NSButton(checkboxWithTitle: "Launch at login", target: nil, action: nil)
     private let loginStatus = InterfaceControls.label("")
     private let iconButton = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -16,13 +18,15 @@ final class GeneralSettingsViewController: NSViewController {
     private let nudgeButton = NSButton(checkboxWithTitle: "Nudge when at least", target: nil, action: nil)
     private let nudgeThreshold = NSPopUpButton(frame: .zero, pullsDown: false)
     private let runDryButton = NSButton(checkboxWithTitle: "Warn when an account will run out and another has room", target: nil, action: nil)
+    private let googleButton = NSButton(checkboxWithTitle: "Allow Google accounts and Antigravity model history", target: nil, action: nil)
     private let burnRows = InterfaceControls.stack([], spacing: 6)
     private let burnSetup = InterfaceControls.stack([], spacing: 8)
     private var burnFields: [NSTextField] = []
     private var burnProviders: [NSPopUpButton] = []
     private var copySources: [NSButton: (text: String, title: String)] = [:]
 
-    init(storesIconChoice: Bool, morningDigest: MorningDigest, quotaAlerts: QuotaAlerts) {
+    init(model: ApplicationModel, storesIconChoice: Bool, morningDigest: MorningDigest, quotaAlerts: QuotaAlerts) {
+        self.model = model
         self.storesIconChoice = storesIconChoice
         self.morningDigest = morningDigest
         self.quotaAlerts = quotaAlerts
@@ -42,7 +46,8 @@ final class GeneralSettingsViewController: NSViewController {
         loginStatus.widthAnchor.constraint(equalTo: startup.widthAnchor).isActive = true
         configureIconButton()
         let form = settingsForm([("Startup:", startup), ("App icon:", iconButton), ("Morning digest:", digestSetup()),
-                                 ("Alerts:", alertSetup()), ("Backlog:", backlogSetup()), ("AI assistants:", assistantSetup())])
+                                 ("Alerts:", alertSetup()), ("Backlog:", backlogSetup()), ("Google:", googleSetup()),
+                                 ("AI assistants:", assistantSetup())])
         form.translatesAutoresizingMaskIntoConstraints = false
         let scroll = NSScrollView()
         let document = SettingsDocumentView()
@@ -143,10 +148,19 @@ final class GeneralSettingsViewController: NSViewController {
         return burnSetup
     }
 
+    private var backlogProviders: [Provider] {
+        if model.allowsGoogleAccounts || quotaAlerts.preferences.burnList.contains(where: { $0.provider == .google }) {
+            return Provider.allCases
+        }
+        return [.claude, .codex]
+    }
+
     private func rebuildBurnRows() {
         burnRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         burnFields = []
         burnProviders = []
+        let choices = backlogProviders
+        let anyTitle = choices.count > 2 ? "Any" : "Either"
         for (index, item) in quotaAlerts.preferences.burnList.enumerated() {
             let field = NSTextField(string: item.text)
             field.placeholderString = "Write tests for the history store"
@@ -155,8 +169,8 @@ final class GeneralSettingsViewController: NSViewController {
             (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
             field.setAccessibilityLabel("Backlog task \(index + 1)")
             let provider = NSPopUpButton(frame: .zero, pullsDown: false)
-            provider.addItems(withTitles: ["Either", "Claude", "Codex"])
-            provider.selectItem(at: item.provider.map { $0 == .claude ? 1 : 2 } ?? 0)
+            provider.addItems(withTitles: [anyTitle] + choices.map(InterfaceFormatting.provider))
+            provider.selectItem(at: item.provider.flatMap { choices.firstIndex(of: $0).map { $0 + 1 } } ?? 0)
             provider.target = self
             provider.action = #selector(changeBurnList(_:))
             provider.setAccessibilityLabel("Provider for backlog task \(index + 1)")
@@ -182,9 +196,11 @@ final class GeneralSettingsViewController: NSViewController {
     }
 
     private func currentBurnList() -> [BurnItem] {
-        zip(burnFields, burnProviders).map { field, provider in
-            BurnItem(text: field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-                     provider: provider.indexOfSelectedItem == 1 ? .claude : provider.indexOfSelectedItem == 2 ? .codex : nil)
+        let choices = backlogProviders
+        return zip(burnFields, burnProviders).map { field, provider in
+            let choiceIndex = provider.indexOfSelectedItem - 1
+            return BurnItem(text: field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+                            provider: choices.indices.contains(choiceIndex) ? choices[choiceIndex] : nil)
         }
     }
 
@@ -245,6 +261,24 @@ final class GeneralSettingsViewController: NSViewController {
         return form
     }
 
+    private func googleSetup() -> NSView {
+        googleButton.state = model.googleSupportEnabled ? .on : .off
+        googleButton.target = self
+        googleButton.action = #selector(toggleGoogleSupport(_:))
+        googleButton.setAccessibilityLabel("Allow Google accounts and Antigravity model history")
+        let note = warm(InterfaceControls.label(
+            "Adds Google to Add Account and reads local Antigravity transcripts on the Models page. Off by default until the next release."),
+            secondary: true)
+        let setup = InterfaceControls.stack([googleButton, note], spacing: 6)
+        note.widthAnchor.constraint(equalTo: setup.widthAnchor).isActive = true
+        return setup
+    }
+
+    @objc private func toggleGoogleSupport(_ sender: NSButton) {
+        model.setGoogleSupportEnabled(sender.state == .on)
+        rebuildBurnRows()
+    }
+
     private func assistantSetup() -> NSView {
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/little-limits").path
         let quoted = "'" + helper.replacingOccurrences(of: "'", with: "'\\''") + "'"
@@ -253,6 +287,8 @@ final class GeneralSettingsViewController: NSViewController {
                             buttonTitle: "Copy Command", accessibilityName: "Claude Code install command"),
             copyableCommand(title: "Codex CLI", text: "codex mcp add little-limits -- \(quoted) mcp",
                             buttonTitle: "Copy Command", accessibilityName: "Codex CLI install command"),
+            copyableCommand(title: "Antigravity CLI", text: "agy mcp add little-limits -- \(quoted) mcp",
+                            buttonTitle: "Copy Command", accessibilityName: "Antigravity CLI install command"),
             copyableCommand(title: "Claude Desktop", text: Self.claudeDesktopConfiguration(helper: helper),
                             buttonTitle: "Copy JSON", accessibilityName: "Claude Desktop configuration",
                             help: "Paste into claude_desktop_config.json"),
@@ -341,6 +377,8 @@ final class GeneralSettingsViewController: NSViewController {
         _ = view
         refreshLoginState()
         refreshDigestState()
+        googleButton.state = model.googleSupportEnabled ? .on : .off
+        rebuildBurnRows()
     }
 
     func focusInitialControl() {
