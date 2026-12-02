@@ -3,20 +3,23 @@ import UsageCore
 
 @MainActor
 final class AddAccountSheetController: NSWindowController {
+    private let providers: [Provider]
     private let providerPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let explanation = InterfaceControls.label("", size: 12)
     private static let contentWidth: CGFloat = 380
     private static let margin: CGFloat = 20
 
-    init(provider: Provider) {
+    init(provider: Provider, availableProviders: [Provider] = [.claude, .codex]) {
+        let choices = availableProviders.isEmpty ? [.claude, .codex] : availableProviders
+        self.providers = choices
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth + Self.margin * 2, height: 180),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Add Account"
         window.backgroundColor = BrandPalette.windowBackground
         window.isReleasedWhenClosed = false
         super.init(window: window)
-        providerPicker.addItems(withTitles: Provider.allCases.map(InterfaceFormatting.provider))
-        providerPicker.selectItem(at: Provider.allCases.firstIndex(of: provider) ?? 0)
+        providerPicker.addItems(withTitles: choices.map(InterfaceFormatting.provider))
+        providerPicker.selectItem(at: choices.firstIndex(of: provider) ?? 0)
         providerPicker.target = self
         providerPicker.action = #selector(selectProvider(_:))
         providerPicker.setAccessibilityLabel("Provider")
@@ -71,13 +74,18 @@ final class AddAccountSheetController: NSWindowController {
 
     private var selectedProvider: Provider {
         let index = providerPicker.indexOfSelectedItem
-        return Provider.allCases.indices.contains(index) ? Provider.allCases[index] : .claude
+        return providers.indices.contains(index) ? providers[index] : .claude
     }
 
     private func updateExplanation() {
-        explanation.stringValue = selectedProvider == .claude
-            ? "Signs in on claude.ai in your browser. Connect API Credits later on the account page."
-            : "Uses the Codex CLI login on this Mac, or signs in to a separate Codex login in Terminal. Your CLI login is never changed."
+        explanation.stringValue = switch selectedProvider {
+        case .claude:
+            "Signs in on claude.ai in your browser. Connect API Credits later on the account page."
+        case .codex:
+            "Uses the Codex CLI login on this Mac, or signs in to a separate Codex login in Terminal. Your CLI login is never changed."
+        case .google:
+            "Reads quota from the Antigravity CLI status line on this Mac without touching your Google login."
+        }
         fitWindowToContent()
     }
 

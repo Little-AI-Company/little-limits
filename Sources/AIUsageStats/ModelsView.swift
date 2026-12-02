@@ -370,6 +370,7 @@ private struct MetricDefinition: Identifiable {
         switch provider {
         case .claude: "Claude"
         case .codex: "Codex"
+        case .google: "Google"
         }
     }
 

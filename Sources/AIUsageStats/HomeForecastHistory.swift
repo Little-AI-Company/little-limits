@@ -33,15 +33,28 @@ final class HomeForecastHistory {
             guard observation == nil || now.timeIntervalSince(lowerBound) > Self.observedSpan + 86_400 else { return }
             let bound = now.addingTimeInterval(-Self.observedSpan)
             lowerBound = bound
+            let providers = HistoryProvider.allCases.map(\.rawValue)
+            let sources = QuotaReadingSource.allCases.map(\.rawValue)
+            let providerMarks = Array(repeating: "?", count: providers.count).joined(separator: ", ")
+            let sourceMarks = Array(repeating: "?", count: sources.count).joined(separator: ", ")
             observation = ValueObservation
                 .tracking { db in
                     ObservedHistory(
-                        readings: try QuotaReading.filter(Column("observedAt") >= bound).fetchAll(db),
-                        latestReadings: try QuotaReading.fetchAll(db, sql: """
-                            SELECT provider, accountID, windowID, usedPercent, resetsAt, windowDurationMinutes,
-                                   MAX(observedAt) AS observedAt, source
-                            FROM quotaReading GROUP BY accountID
-                            """))
+                        readings: try QuotaReading
+                            .filter(Column("observedAt") >= bound
+                                && providers.contains(Column("provider"))
+                                && sources.contains(Column("source")))
+                            .fetchAll(db),
+                        latestReadings: try QuotaReading.fetchAll(
+                            db,
+                            sql: """
+                                SELECT provider, accountID, windowID, usedPercent, resetsAt, windowDurationMinutes,
+                                       MAX(observedAt) AS observedAt, source
+                                FROM quotaReading
+                                WHERE provider IN (\(providerMarks)) AND source IN (\(sourceMarks))
+                                GROUP BY accountID
+                                """,
+                            arguments: StatementArguments(providers + sources)))
                 }
                 .start(in: database.pool, onError: { [weak self] error in
                     self?.unavailableReason = "Could not read the quota history: \(error.localizedDescription)"

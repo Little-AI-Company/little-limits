@@ -216,13 +216,18 @@ public actor UsageService {
 
     public func snapshot(for accountID: UUID, now: Date = Date()) -> AccountSnapshot? {
         guard let profile = configuration.profiles.first(where: { $0.id == accountID }) else { return nil }
+        let missingDetail: String = switch profile.provider {
+        case .claude:
+            profile.source == .claudeOAuth
+                ? "Refresh to read this Claude account's current quota."
+                : "Reconnect this account in your browser to read usage immediately."
+        case .codex:
+            "Sign in to this Codex profile, then refresh."
+        case .google:
+            "Open Antigravity CLI to record usage for this Google account."
+        }
         let saved = configuration.snapshots.first(where: { $0.profileID == accountID })
-            ?? AccountSnapshot(profileID: accountID, state: .unavailable,
-                               detail: profile.provider == .claude
-                               ? (profile.source == .claudeOAuth
-                                  ? "Refresh to read this Claude account's current quota."
-                                  : "Reconnect this account in your browser to read usage immediately.")
-                               : "Sign in to this Codex profile, then refresh.")
+            ?? AccountSnapshot(profileID: accountID, state: .unavailable, detail: missingDetail)
         let stale = saved.state == .available && (saved.fetchedAt.map { !AccountSnapshot.isObservationCurrent($0, now: now) } == true
                                                  || saved.currentWindows.contains { $0.resetsAt.map { $0 <= now } == true })
         return decorate(saved, state: stale ? .stale : saved.state,
@@ -426,7 +431,8 @@ public actor UsageService {
         }
         guard let profile = configuration.profiles.first(where: { $0.id == accountID }),
               profile.provider == .claude || credit.id == "api_balance" else {
-            throw UsageError.invalidConfiguration("The Codex connection does not expose a monthly API grant.")
+            let title = configuration.profiles.first(where: { $0.id == accountID })?.provider.title ?? "selected"
+            throw UsageError.invalidConfiguration("The \(title) connection does not expose a monthly API grant.")
         }
         if let amount = credit.amount, amount < 0 {
             throw UsageError.invalidConfiguration("A credit balance cannot be negative.")
@@ -592,7 +598,7 @@ public actor UsageService {
                                            detail: currentWindows.isEmpty
                                            ? "Claude has not supplied quota data. Status-line quotas require an eligible subscription and a Claude response."
                                            : "Current login in this Claude configuration directory. Timestamp records the last quota change, not a live refresh.")
-            } else {
+            } else if profile.provider == .codex {
                 guard let path = profile.sourcePath else { throw UsageError.invalidConfiguration("Codex profile directory is missing.") }
                 let client = CodexClient(executable: try codexExecutable(), home: URL(fileURLWithPath: path))
                 let result = try await Task.detached(priority: .utility) {
@@ -613,6 +619,8 @@ public actor UsageService {
                                                                   label: configuration.profiles[index].label, source: profile.source,
                                                                   providerAccountID: identity, providerEmail: email, sourcePath: profile.sourcePath)
                 }
+            } else {
+                throw UsageError.providerFailure("No Antigravity CLI reading is available. Open Antigravity CLI to record usage.")
             }
         } catch {
             let authentication: Bool
@@ -719,19 +727,27 @@ public actor UsageService {
     }
 
     public static func unavailableCredits(for provider: Provider) -> [CreditBalance] {
-        var credits = [CreditBalance(id: "api_balance", title: provider == .claude ? "Purchased API credits" : "OpenAI API credits", amount: nil,
-                       detail: provider == .claude
-                           ? "Connect API Credits to read purchased credit balances."
-                           : "OpenAI API balances are entered manually."),
-        ]
-        if provider == .claude {
-            credits.append(CreditBalance(id: "monthly_grant", title: "Monthly included API grant", amount: nil,
-                                        detail: "Connect API Credits to read monthly grants and their expiry."))
-        } else {
-            credits.append(CreditBalance(id: "provider_credits", title: "Codex credits", amount: nil, unit: .credits,
-                                        detail: "Codex has not supplied a credit balance."))
+        switch provider {
+        case .claude:
+            return [
+                CreditBalance(id: "api_balance", title: "Purchased API credits", amount: nil,
+                              detail: "Connect API Credits to read purchased credit balances."),
+                CreditBalance(id: "monthly_grant", title: "Monthly included API grant", amount: nil,
+                              detail: "Connect API Credits to read monthly grants and their expiry.")
+            ]
+        case .codex:
+            return [
+                CreditBalance(id: "api_balance", title: "OpenAI API credits", amount: nil,
+                              detail: "OpenAI API balances are entered manually."),
+                CreditBalance(id: "provider_credits", title: "Codex credits", amount: nil, unit: .credits,
+                              detail: "Codex has not supplied a credit balance.")
+            ]
+        case .google:
+            return [
+                CreditBalance(id: "api_balance", title: "Google AI credits", amount: nil,
+                              detail: "Google AI credit balances are entered manually.")
+            ]
         }
-        return credits
     }
 
     private func codexExecutable() throws -> URL { try codexExecutableURL ?? CodexExecutable.resolve() }

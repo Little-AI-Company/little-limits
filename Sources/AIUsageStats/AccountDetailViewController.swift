@@ -93,13 +93,17 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         refreshAccountToolbarItem?.isEnabled = canRefreshAccount
         refreshAccountToolbarItem?.toolTip = model.isRefreshing ? "Refreshing…" : "Read this account's usage again"
         reconnectToolbarItem?.isEnabled = canSave && profile?.source != .codexDefaultLogin
-        reconnectToolbarItem?.toolTip = profile?.source == .codexDefaultLogin
-            ? "This account reads the Codex CLI login on this Mac"
-            : profile?.provider == .codex
-            ? "Sign in to this Codex account again in Terminal" : "Sign in to this Claude subscription again in your browser"
+        reconnectToolbarItem?.toolTip = switch profile?.source {
+        case .codexDefaultLogin: "This account reads the Codex CLI login on this Mac"
+        case .codexCLI: "Sign in to this Codex account again in Terminal"
+        case .antigravityCLI: "Update the Antigravity CLI status-line connection for this account"
+        default: "Sign in to this Claude subscription again in your browser"
+        }
         billingToolbarItem?.isEnabled = profile != nil
         billingToolbarItem?.toolTip = monthlyGrantNeedsLink ? "Open Claude subscription billing in your browser"
-            : profile?.provider == .codex ? "Open OpenAI billing in your browser" : "Open Claude Platform billing in your browser"
+            : profile?.provider == .codex ? "Open OpenAI billing in your browser"
+            : profile?.provider == .google ? "Open Google AI plan and credits in your browser"
+            : "Open Claude Platform billing in your browser"
     }
 
     private func makeRefreshAllItem() -> NSToolbarItem {
@@ -554,6 +558,8 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             details.append("Source: this account’s own Codex CLI login. Your existing CLI login is preserved.")
         case .codexDefaultLogin:
             details.append("Source: the Codex CLI login on this Mac, read without changing it.")
+        case .antigravityCLI:
+            details.append("Source: captured Antigravity CLI quota. Updates when Antigravity runs.")
         case .manual:
             details.append("Source: dated manual readings.")
         case .demo:
@@ -677,7 +683,9 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
     @objc private func openBilling(_ sender: Any?) {
         guard view.window?.attachedSheet == nil, let provider = profile?.provider else { return }
         let address = monthlyGrantNeedsLink ? "https://claude.ai/settings/billing"
-            : provider == .claude ? "https://platform.claude.com/settings/billing" : "https://platform.openai.com/settings/organization/billing/overview"
+            : provider == .claude ? "https://platform.claude.com/settings/billing"
+            : provider == .codex ? "https://platform.openai.com/settings/organization/billing/overview"
+            : "https://one.google.com/ai"
         if let url = URL(string: address) { NSWorkspace.shared.open(url) }
     }
 

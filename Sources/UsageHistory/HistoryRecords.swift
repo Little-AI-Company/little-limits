@@ -3,13 +3,15 @@ import Foundation
 public enum HistoryProvider: String, Codable, Sendable, CaseIterable {
     case claude
     case codex
+    case google
 }
 
-public enum QuotaReadingSource: String, Codable, Sendable {
+public enum QuotaReadingSource: String, Codable, Sendable, CaseIterable {
     case claudeOAuth
     case claudeStatusLine
     case codexAppServer
     case codexLogBackfill
+    case antigravityStatusLine
 }
 
 public struct QuotaReading: Codable, Sendable, Equatable {

@@ -281,6 +281,9 @@ public struct LimitsDigest: Codable, Sendable, Equatable {
 
     private static func earnedResets(_ account: UsageOverviewAccount, now: Date) -> EarnedResets {
         let credits = account.snapshot?.credits.filter { $0.unit == .resets } ?? []
+        if credits.isEmpty, account.profile.provider == .google {
+            return EarnedResets(status: .notSupported, count: nil, nextExpiresAt: nil, observedAt: nil, expiresAt: nil, lastKnown: nil)
+        }
         guard !credits.isEmpty else {
             return EarnedResets(status: .unknown, count: nil, nextExpiresAt: nil, observedAt: nil, expiresAt: nil, lastKnown: nil)
         }

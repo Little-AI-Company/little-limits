@@ -703,6 +703,10 @@ enum HomeInterfaceFormatting {
             return EarnedFacts(unavailableReason: "Not read yet", isSupported: false,
                                help: "Little Limits does not read Claude limit resets yet.")
         }
+        if credits.isEmpty, account.profile.provider == .google {
+            return EarnedFacts(unavailableReason: "Not supported", isSupported: false,
+                               help: "Google Antigravity does not offer earned quota resets.")
+        }
         switch basis {
         case .authentication:
             return EarnedFacts(unavailableReason: "Unavailable", help: "Sign-in required. Reconnect the account to read earned resets.")

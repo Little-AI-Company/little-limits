@@ -55,6 +55,7 @@ enum HomeForecastModel {
         switch provider {
         case .claude: .claude
         case .codex: .codex
+        case .google: .google
         }
     }
 

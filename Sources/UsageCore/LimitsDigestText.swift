@@ -142,15 +142,25 @@ public enum LimitsDigestText {
     }
 
     public static func apiCreditLines(_ accounts: [LimitsDigest.Account], now: Date, calendar: Calendar) -> [String] {
+        var lines: [String] = []
         let claude = accounts.filter { $0.provider == .claude }
-        guard !claude.isEmpty else { return [] }
-        let connected = claude.filter { !$0.apiCredits.isEmpty }
-        guard !connected.isEmpty else { return ["Claude API credits: not connected. Connect API Credits in Little Limits to read them."] }
-        return connected.map { account in
-            let parts = account.apiCredits.map { creditText($0, now: now, calendar: calendar) }
-            let experimental = account.apiCredits.contains { $0.experimental } ? " (experimental)" : ""
-            return "Claude API credits\(experimental), \(account.shortLabel): " + parts.joined(separator: " ")
+        if !claude.isEmpty {
+            let connected = claude.filter { !$0.apiCredits.isEmpty }
+            if connected.isEmpty {
+                lines.append("Claude API credits: not connected. Connect API Credits in Little Limits to read them.")
+            } else {
+                lines += connected.map { account in
+                    let parts = account.apiCredits.map { creditText($0, now: now, calendar: calendar) }
+                    let experimental = account.apiCredits.contains { $0.experimental } ? " (experimental)" : ""
+                    return "Claude API credits\(experimental), \(account.shortLabel): " + parts.joined(separator: " ")
+                }
+            }
         }
+        for account in accounts where account.provider == .google && !account.apiCredits.isEmpty {
+            let parts = account.apiCredits.map { creditText($0, now: now, calendar: calendar) }
+            lines.append("Google AI credits, \(account.shortLabel): " + parts.joined(separator: " "))
+        }
+        return lines
     }
 
     public static func creditText(_ credit: LimitsDigest.APICredit, now: Date, calendar: Calendar) -> String {

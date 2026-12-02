@@ -110,7 +110,7 @@ extension QuotaReadingSource {
     public var recordsOnlyChanges: Bool {
         switch self {
         case .claudeOAuth, .codexAppServer: false
-        case .claudeStatusLine, .codexLogBackfill: true
+        case .claudeStatusLine, .codexLogBackfill, .antigravityStatusLine: true
         }
     }
 }

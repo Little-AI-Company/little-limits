@@ -6,6 +6,7 @@ Source commit: 388406238bd5ca15564a762840a2362c3a45bd9c
 
 Claude: packages/ui/src/assets/icons/file-types/claude.svg
 Codex (OpenAI knot): packages/ui/src/assets/icons/provider/openai.svg
+Google: monochrome G mark silhouette
 License: packages/ui/LICENSE
 
 The SVG sources are preserved here. The PNGs were rendered offline with

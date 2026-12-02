@@ -3,8 +3,15 @@ import Foundation
 public enum Provider: String, Codable, Sendable, CaseIterable {
     case claude
     case codex
+    case google
 
-    public var title: String { self == .claude ? "Claude" : "Codex" }
+    public var title: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .google: "Google"
+        }
+    }
 }
 
 public enum AccountSource: String, Codable, Sendable {
@@ -12,6 +19,7 @@ public enum AccountSource: String, Codable, Sendable {
     case claudeOAuth
     case codexCLI
     case codexDefaultLogin
+    case antigravityCLI
     case manual
     case demo
 }

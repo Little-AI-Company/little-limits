@@ -287,6 +287,10 @@ struct MCPServer {
                         guard let credits = account.credits else { return nil }
                         entry = ["account": .string(account.label), "provider": .string(account.provider.rawValue),
                                  "state": .string(account.state.rawValue), "credits": try encode(credits)]
+                    case .google:
+                        guard !account.apiCredits.isEmpty else { return nil }
+                        entry = ["account": .string(account.label), "provider": .string(account.provider.rawValue),
+                                 "api_credits": try encode(account.apiCredits), "api_usable": try encode(account.apiUsable)]
                     }
                     return entry
                 })]
@@ -305,11 +309,11 @@ struct MCPServer {
 
     private func provider(_ value: JSONValue?, required: Bool) throws -> Provider? {
         guard let value, value != .null else {
-            if required { throw Failure(code: -32602, message: "provider is required: claude or codex") }
+            if required { throw Failure(code: -32602, message: "provider is required: claude, codex, or google") }
             return nil
         }
         guard let provider = value.string.flatMap({ Provider(rawValue: $0.lowercased()) }) else {
-            throw Failure(code: -32602, message: "provider must be claude or codex")
+            throw Failure(code: -32602, message: "provider must be claude, codex, or google")
         }
         return provider
     }

@@ -214,7 +214,7 @@ public enum ModelMetricsQuery {
                     throw DatabaseError(resultCode: ResultCode(rawValue: code), message: db.lastErrorMessage)
                 }
 
-                let provider = try readProvider(sqlite, column: 0)
+                guard let provider = readProvider(sqlite, column: 0) else { continue }
                 let modelIndex = models.index(provider: provider, sqlite: sqlite, column: 1)
                 ensureSlot(modelIndex)
 
@@ -356,7 +356,7 @@ public enum ModelMetricsQuery {
                     throw DatabaseError(resultCode: ResultCode(rawValue: code), message: db.lastErrorMessage)
                 }
 
-                let provider = try readProvider(sqlite, column: 0)
+                guard let provider = readProvider(sqlite, column: 0) else { continue }
                 let modelIndex = models.index(provider: provider, sqlite: sqlite, column: 1)
                 ensureSlot(modelIndex)
 
@@ -505,11 +505,11 @@ public enum ModelMetricsQuery {
         return CacheRow(generation: generation, report: decoded.report)
     }
 
-    private static func readProvider(_ sqlite: SQLiteStatement, column: Int32) throws -> HistoryProvider {
+    private static func readProvider(_ sqlite: SQLiteStatement, column: Int32) -> HistoryProvider? {
         if equalsLiteral(sqlite, column: column, "claude") { return .claude }
         if equalsLiteral(sqlite, column: column, "codex") { return .codex }
-        let value = sqlite3_column_text(sqlite, column).map { String(cString: $0) } ?? ""
-        throw DatabaseError(message: "The usage history has an unknown provider: \(value).")
+        if equalsLiteral(sqlite, column: column, "google") { return .google }
+        return nil
     }
 
     private static func readInlineScriptPurpose(_ sqlite: SQLiteStatement, column: Int32) -> InlineScriptPurpose? {

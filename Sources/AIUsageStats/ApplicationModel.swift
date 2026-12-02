@@ -150,10 +150,15 @@ final class ApplicationModel {
         case .claudeOAuth: source = .claudeOAuth
         case .claudeCLI: source = .claudeStatusLine
         case .codexCLI, .codexDefaultLogin: source = .codexAppServer
+        case .antigravityCLI: source = .antigravityStatusLine
         case .manual, .demo: return []
         }
         guard snapshot.state == .available, let fetchedAt = snapshot.fetchedAt else { return [] }
-        let provider: HistoryProvider = profile.provider == .claude ? .claude : .codex
+        let provider: HistoryProvider = switch profile.provider {
+        case .claude: .claude
+        case .codex: .codex
+        case .google: .google
+        }
         return snapshot.currentWindows.compactMap { window in
             window.utilizationPercent.map {
                 QuotaReading(provider: provider, accountID: profile.id, windowID: window.id, usedPercent: $0,

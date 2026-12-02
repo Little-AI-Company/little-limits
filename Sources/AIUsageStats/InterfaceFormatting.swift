@@ -209,11 +209,19 @@ enum InterfaceFormatting {
            parts.dropFirst(2).allSatisfy({ $0.allSatisfy(\.isLetter) }) {
             return (["GPT-\(parts[1])"] + parts.dropFirst(2).map(\.capitalized)).joined(separator: " ")
         }
+        if parts.count >= 2, parts[0] == "gemini", isVersion(parts[1]),
+           parts.dropFirst(2).allSatisfy({ $0.allSatisfy(\.isLetter) }) {
+            return (["Gemini \(parts[1])"] + parts.dropFirst(2).map(\.capitalized)).joined(separator: " ")
+        }
         return identifier
     }
 
     static func provider(_ provider: Provider) -> String {
-        switch provider { case .claude: "Claude"; case .codex: "Codex" }
+        switch provider {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .google: "Google"
+        }
     }
 }
 

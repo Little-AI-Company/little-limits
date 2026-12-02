@@ -27,8 +27,11 @@ enum HomeForecastDemonstration {
             guard let snapshot = snapshots[profile.id],
                   let window = snapshot.windows.first(where: { $0.isActive != false && $0.role == .weekly }),
                   let used = window.utilizationPercent, let resetsAt = window.resetsAt else { continue }
-            let provider: HistoryProvider = profile.provider == .claude ? .claude : .codex
-            let source: QuotaReadingSource = profile.provider == .claude ? .claudeOAuth : .codexAppServer
+            let (provider, source): (HistoryProvider, QuotaReadingSource) = switch profile.provider {
+            case .claude: (.claude, .claudeOAuth)
+            case .codex: (.codex, .codexAppServer)
+            case .google: (.google, .antigravityStatusLine)
+            }
             let start = resetsAt.addingTimeInterval(-week)
             let atStart = activeHours(at: start)
             let currentSpan = activeHours(at: latest) - atStart

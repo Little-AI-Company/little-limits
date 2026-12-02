@@ -132,7 +132,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if let chosen = model.menuBarAccountIDs {
             groups = model.profiles.filter { chosen.contains($0.id) }.map { ($0.provider, [$0]) }
         } else {
-            groups = [Provider.claude, .codex].map { provider in (provider, model.profiles.filter { $0.provider == provider }) }
+            groups = Provider.allCases.map { provider in (provider, model.profiles.filter { $0.provider == provider }) }
                 .filter { !$0.profiles.isEmpty }
         }
         let colorsLowNumbers = model.menuBarColorsLowNumbers
