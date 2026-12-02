@@ -30,6 +30,7 @@ public actor LogIngestor {
     private let database: HistoryDatabase
     private let claudeProjects: URL
     private let codexDirectories: [URL]
+    private let antigravityBrainDirectories: [URL]
 
     public init(database: HistoryDatabase, homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.database = database
@@ -37,9 +38,13 @@ public actor LogIngestor {
         codexDirectories = ["sessions", "archived_sessions"].map {
             homeDirectory.appendingPathComponent(".codex", isDirectory: true).appendingPathComponent($0, isDirectory: true)
         }
+        antigravityBrainDirectories = [".gemini/antigravity-cli/brain", ".gemini/antigravity/brain"].map {
+            homeDirectory.appendingPathComponent($0, isDirectory: true)
+        }
     }
 
-    public func ingest(codexAccounts: [CodexAccountLink]) -> LogIngestionSummary {
+    public func ingest(codexAccounts: [CodexAccountLink], includeGoogle: Bool = false,
+                       googleAppDataDirectories: [URL] = []) -> LogIngestionSummary {
         var summary = LogIngestionSummary()
         let accountsByProviderID = Dictionary(grouping: codexAccounts, by: \.providerAccountID)
             .compactMapValues { $0.count == 1 ? $0[0].accountID : nil }
@@ -65,7 +70,24 @@ public actor LogIngestor {
         let (unsortedCodexFiles, unreadableCodex) = Self.logFiles(in: codexDirectories,
                                                                    suffixes: [".jsonl", ".jsonl.zst"], salt: salt)
         let codexFiles = unsortedCodexFiles.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
-        summary.filesFailed += unreadableClaude + unreadableCodex
+        let (antigravityFiles, unreadableAntigravity): ([LogFile], Int)
+        if includeGoogle {
+            var seen = Set<String>()
+            var brainDirectories: [URL] = []
+            for directory in antigravityBrainDirectories + googleAppDataDirectories.map({
+                $0.appendingPathComponent("brain", isDirectory: true)
+            }) {
+                let standardized = directory.standardizedFileURL.resolvingSymlinksInPath()
+                if seen.insert(standardized.path).inserted {
+                    brainDirectories.append(standardized)
+                }
+            }
+            (antigravityFiles, unreadableAntigravity) = Self.antigravityTranscriptFiles(in: brainDirectories, salt: salt)
+        } else {
+            antigravityFiles = []
+            unreadableAntigravity = 0
+        }
+        summary.filesFailed += unreadableClaude + unreadableCodex + unreadableAntigravity
         let appliedVersion = completedClassifierVersion ?? (hasCommands ? 0 : CommandClassifier.version)
         let reclassifies = appliedVersion < CommandClassifier.version
         for file in claudeFiles {
@@ -79,7 +101,11 @@ public actor LogIngestor {
                                    accounts: accountsByProviderID, summary: &summary)
             if !succeeded { everyCodexLogRead = false }
         }
-        let discovered = Set((claudeFiles + codexFiles).map(\.positionKey))
+        for file in antigravityFiles {
+            ingest(file, as: AntigravityLogParser.self, position: reclassifies ? nil : positions[file.positionKey],
+                   accounts: [:], summary: &summary)
+        }
+        let discovered = Set((claudeFiles + codexFiles + antigravityFiles).map(\.positionKey))
         let missing = positions.keys.filter { !discovered.contains($0) }
         if summary.filesFailed == 0, completedClassifierVersion != CommandClassifier.version {
             do {
@@ -228,6 +254,44 @@ public actor LogIngestor {
         }
         return (files, unreadable)
     }
+
+    private static func antigravityTranscriptFiles(in brainDirectories: [URL],
+                                                   salt: [UInt8]) -> (files: [LogFile], unreadable: Int) {
+        let fileKeys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        var files: [LogFile] = []
+        var unreadable = 0
+        for brain in brainDirectories where FileManager.default.fileExists(atPath: brain.path) {
+            guard let conversations = try? FileManager.default.contentsOfDirectory(
+                at: brain, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
+                unreadable += 1
+                continue
+            }
+            for conversation in conversations {
+                guard (try? conversation.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                let logs = conversation.appendingPathComponent(".system_generated/logs", isDirectory: true)
+                let full = logs.appendingPathComponent("transcript_full.jsonl")
+                let compact = logs.appendingPathComponent("transcript.jsonl")
+                let chosen: URL
+                if FileManager.default.fileExists(atPath: full.path) {
+                    chosen = full
+                } else if FileManager.default.fileExists(atPath: compact.path) {
+                    chosen = compact
+                } else {
+                    continue
+                }
+                guard let values = try? chosen.resourceValues(forKeys: Set(fileKeys)) else {
+                    unreadable += 1
+                    continue
+                }
+                guard values.isRegularFile == true, let size = values.fileSize,
+                      let modifiedAt = values.contentModificationDate else { continue }
+                files.append(LogFile(url: chosen,
+                                     positionKey: ProjectKey.make(workingDirectory: chosen.path, salt: salt),
+                                     size: Int64(size), modifiedAt: modifiedAt))
+            }
+        }
+        return (files, unreadable)
+    }
 }
 
 private struct LogFile {
@@ -267,4 +331,8 @@ extension ClaudeLogParser: HistoryLogParser {
 
 extension CodexLogParser: HistoryLogParser {
     static var needsFirstLine: Bool { true }
+}
+
+extension AntigravityLogParser: HistoryLogParser {
+    static var needsFirstLine: Bool { false }
 }
