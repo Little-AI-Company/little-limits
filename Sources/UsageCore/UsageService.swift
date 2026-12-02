@@ -265,6 +265,75 @@ public actor UsageService {
         return profile
     }
 
+    public func importAntigravityCLI(label: String, configurationURL: URL? = nil) throws -> AccountProfile {
+        try ensureLoaded()
+        let sourceURL = (configurationURL ?? AntigravityCaptureInstallation.defaultConfigurationURL)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        if let existing = configuration.profiles.first(where: { $0.provider == .google && $0.sourcePath == sourceURL.path }) {
+            return existing
+        }
+        let profile = AccountProfile(provider: .google, label: try validLabel(label), source: .antigravityCLI,
+                                     sourcePath: sourceURL.path)
+        let stableHelper = storage.directory.appendingPathComponent("UsageCapture")
+        guard FileManager.default.isExecutableFile(atPath: captureHelperURL.path) else {
+            throw UsageError.invalidConfiguration("Usage capture helper is missing. Open the packaged Little Limits app.")
+        }
+        try UsagePaths.writePrivate(Data(contentsOf: captureHelperURL), to: stableHelper, permissions: 0o700)
+        let installation = try AntigravityCaptureInstallation.install(profileID: profile.id, configurationURL: sourceURL,
+                                                                      helperURL: stableHelper, storageDirectory: storage.directory)
+        var updated = configuration
+        updated.profiles.append(profile)
+        updated.captureInstallations[profile.id.uuidString] = installation
+        do {
+            try storage.save(updated)
+            configuration = updated
+        } catch {
+            try? AntigravityCaptureInstallation.remove(installation)
+            throw error
+        }
+        return profile
+    }
+
+    public func reconnectAntigravityCLI(id: UUID, configurationURL: URL? = nil) throws -> AccountProfile {
+        try ensureLoaded()
+        guard let index = configuration.profiles.firstIndex(where: { $0.id == id && $0.provider == .google }) else {
+            throw UsageError.invalidConfiguration("Select a Google account first.")
+        }
+        let existing = configuration.profiles[index]
+        let sourceURL = (configurationURL ?? existing.sourcePath.map { URL(fileURLWithPath: $0) }
+                         ?? AntigravityCaptureInstallation.defaultConfigurationURL)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        if configuration.profiles.contains(where: { $0.id != id && $0.provider == .google && $0.sourcePath == sourceURL.path }) {
+            throw UsageError.invalidConfiguration("Another Google account already uses this Antigravity directory.")
+        }
+        let stableHelper = storage.directory.appendingPathComponent("UsageCapture")
+        guard FileManager.default.isExecutableFile(atPath: captureHelperURL.path) else {
+            throw UsageError.invalidConfiguration("Usage capture helper is missing. Open the packaged Little Limits app.")
+        }
+        try UsagePaths.writePrivate(Data(contentsOf: captureHelperURL), to: stableHelper, permissions: 0o700)
+        let previousInstallation = configuration.captureInstallations[id.uuidString]
+        if let previousInstallation {
+            try? AntigravityCaptureInstallation.remove(previousInstallation)
+        }
+        let installation = try AntigravityCaptureInstallation.install(profileID: id, configurationURL: sourceURL,
+                                                                      helperURL: stableHelper, storageDirectory: storage.directory)
+        let updatedProfile = AccountProfile(id: existing.id, provider: .google, label: existing.label, source: .antigravityCLI,
+                                            providerAccountID: existing.providerAccountID, providerEmail: existing.providerEmail,
+                                            sourcePath: sourceURL.path)
+        var updated = configuration
+        updated.profiles[index] = updatedProfile
+        updated.captureInstallations[id.uuidString] = installation
+        do {
+            try storage.save(updated)
+            configuration = updated
+            generations[id, default: 0] += 1
+        } catch {
+            try? AntigravityCaptureInstallation.remove(installation)
+            throw error
+        }
+        return updatedProfile
+    }
+
     public func createCodexProfile(label: String) throws -> AccountProfile {
         try ensureLoaded()
         let identifier = UUID()
@@ -391,11 +460,16 @@ public actor UsageService {
         try ensureLoaded()
         generations[id, default: 0] += 1
         refreshes[id]?.cancel()
-        let ownsClaudeCredentials = configuration.profiles.first(where: { $0.id == id })?.source == .claudeOAuth
+        let removingProfile = configuration.profiles.first(where: { $0.id == id })
+        let ownsClaudeCredentials = removingProfile?.source == .claudeOAuth
         let savedCredentials = ownsClaudeCredentials ? try claudeCredentials.read(accountID: id, allowInteraction: true) : nil
         if let installation = configuration.captureInstallations[id.uuidString] {
-            guard try ClaudeCaptureInstallation.retire(installation) else {
-                throw UsageError.invalidConfiguration("The account was not removed because its old Claude Code status line still runs the capture helper. Restore or replace that command in Claude Code settings, then try again.")
+            let retired = removingProfile?.provider == .google
+                ? try AntigravityCaptureInstallation.retire(installation)
+                : try ClaudeCaptureInstallation.retire(installation)
+            guard retired else {
+                let tool = removingProfile?.provider == .google ? "Antigravity CLI" : "Claude Code"
+                throw UsageError.invalidConfiguration("The account was not removed because its old \(tool) status line still runs the capture helper. Restore or replace that command in \(tool) settings, then try again.")
             }
         }
         if ownsClaudeCredentials {
@@ -620,7 +694,44 @@ public actor UsageService {
                                                                   providerAccountID: identity, providerEmail: email, sourcePath: profile.sourcePath)
                 }
             } else {
-                throw UsageError.providerFailure("No Antigravity CLI reading is available. Open Antigravity CLI to record usage.")
+                let url = UsagePaths.captureURL(profileID: profile.id, directory: storage.directory)
+                guard FileManager.default.fileExists(atPath: url.path) else {
+                    throw UsageError.providerFailure("No Antigravity CLI reading is available yet. Open Antigravity CLI to record usage.")
+                }
+                let capture = try JSONDecoder().decode(AntigravityQuotaCapture.self, from: Data(contentsOf: url))
+                guard capture.profileID == profile.id else {
+                    throw UsageError.providerFailure("The captured usage belongs to another profile.")
+                }
+                if let email = capture.email {
+                    let identity = email.lowercased()
+                    if let expected = profile.providerAccountID, expected.lowercased() != identity {
+                        throw UsageError.authenticationRequired("This Antigravity directory now belongs to a different Google login (\(email)). Create a separate profile for that account.")
+                    }
+                    if profile.providerAccountID == nil, configuration.profiles.contains(where: {
+                        $0.id != profile.id && $0.provider == .google && $0.providerAccountID?.lowercased() == identity
+                    }) {
+                        throw UsageError.authenticationRequired("This Google account (\(email)) is already listed. Remove this duplicate profile, or use a separate Antigravity directory.")
+                    }
+                    if let index = configuration.profiles.firstIndex(where: { $0.id == profile.id }) {
+                        configuration.profiles[index] = AccountProfile(id: profile.id, provider: profile.provider,
+                                                                      label: configuration.profiles[index].label,
+                                                                      source: profile.source,
+                                                                      providerAccountID: identity,
+                                                                      providerEmail: email,
+                                                                      sourcePath: profile.sourcePath)
+                    }
+                }
+                let currentWindows = capture.windows.filter { $0.isActive != false }
+                let now = Date()
+                let stale = !AccountSnapshot.isObservationCurrent(capture.observedAt, now: now)
+                    || currentWindows.contains { $0.resetsAt.map { $0 <= now } == true }
+                observed = AccountSnapshot(profileID: profile.id, fetchedAt: capture.observedAt,
+                                           windows: capture.windows,
+                                           state: currentWindows.isEmpty ? .unavailable : stale ? .stale : .available,
+                                           detail: currentWindows.isEmpty
+                                           ? "Antigravity has not supplied quota data yet. Run an Antigravity CLI session to record quota."
+                                           : "Current login in this Antigravity CLI directory. Timestamp records the last quota change, not a live refresh.",
+                                           planName: capture.planName)
             }
         } catch {
             let authentication: Bool
