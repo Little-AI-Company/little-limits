@@ -55,10 +55,13 @@ final class AccountReadingView: NSView {
                 valueView = value
             }
 
-            let timing = InterfaceControls.label(reading.timing, size: 12)
+            let timing = NSTextField(labelWithString: reading.timing)
+            timing.font = .systemFont(ofSize: 12)
             timing.textColor = BrandPalette.secondaryLabel
+            timing.lineBreakMode = .byTruncatingTail
+            timing.alignment = .right
             timing.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            timing.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            timing.setContentCompressionResistancePriority(.required, for: .horizontal)
 
             label.toolTip = reading.detail
             value.toolTip = reading.detail

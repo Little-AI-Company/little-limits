@@ -542,7 +542,7 @@ struct ModelsDisplayReport: Sendable, Equatable {
         components.hour = hour
         components.minute = 0
         guard let date = calendar.date(from: components) else { return "\(hour):00" }
-        return date.formatted(.dateTime.hour())
+        return date.formatted(date: .omitted, time: .shortened)
     }
 }
 
@@ -651,14 +651,21 @@ private struct ActivityAndRhythmSection: View {
     }
 
     private var kpiStrip: some View {
-        HStack(alignment: .top, spacing: 32) {
-            ForEach(activity.kpis) { kpi in
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Array(activity.kpis.enumerated()), id: \.element.id) { index, kpi in
+                if index > 0 {
+                    Rectangle()
+                        .fill(Color(nsColor: BrandPalette.separator))
+                        .frame(width: 1)
+                        .padding(.vertical, 2)
+                        .padding(.trailing, 20)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(kpi.title)
                         .font(.system(size: 11))
                         .foregroundStyle(Color.brandSecondaryLabel)
                     Text(kpi.primary)
-                        .font(.system(size: 18, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 20, weight: .semibold).monospacedDigit())
                         .foregroundStyle(Color.brandLabel)
                     if let secondary = kpi.secondary {
                         Text(secondary)
@@ -666,10 +673,11 @@ private struct ActivityAndRhythmSection: View {
                             .foregroundStyle(Color.brandSecondaryLabel)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, index < activity.kpis.count - 1 ? 12 : 0)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(kpi.accessibilityText)
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -700,6 +708,7 @@ private struct ActivityAndRhythmSection: View {
                         x: .value("Day", slice.date, unit: .day),
                         y: .value(selectedMetric.title, slice.value(for: selectedMetric)))
                     .foregroundStyle(by: .value("Model", slice.seriesName))
+                    .cornerRadius(1.5)
                 }
                 if let hovered = hoveredDay {
                     RuleMark(x: .value("Hovered day", hovered.date, unit: .day))
@@ -829,12 +838,19 @@ private struct ActivityAndRhythmSection: View {
 
             Chart {
                 ForEach(activity.hourlyBars) { bar in
-                    BarMark(
-                        x: .value("Hour", bar.hour),
-                        y: .value(selectedMetric.title, bar.value(for: selectedMetric)))
-                    .foregroundStyle(hoveredHour == bar.hour
+                    let start = Double(bar.hour) - 0.34
+                    let end = Double(bar.hour) + 0.34
+                    let count = bar.value(for: selectedMetric)
+                    let fill = hoveredHour == bar.hour
                         ? Color(nsColor: BrandPalette.markBlue)
-                        : Color(nsColor: BrandPalette.accentFill))
+                        : Color(nsColor: BrandPalette.accentFill)
+                    RectangleMark(
+                        xStart: .value("Hour start", start),
+                        xEnd: .value("Hour end", end),
+                        yStart: .value("Zero", 0),
+                        yEnd: .value(selectedMetric.title, count))
+                    .foregroundStyle(fill)
+                    .cornerRadius(2)
                 }
             }
             .chartXScale(domain: -0.5...23.5)

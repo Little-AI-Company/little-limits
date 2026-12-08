@@ -1268,7 +1268,8 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         grid.rowSpacing = 6
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing
-        grid.column(at: 0).width = 148
+        let fittedKeyWidth = gridRows.compactMap { $0.first?.fittingSize.width }.max() ?? 148
+        grid.column(at: 0).width = min(max(ceil(fittedKeyWidth) + 6, 136), 220)
         grid.column(at: 1).xPlacement = .fill
         grid.translatesAutoresizingMaskIntoConstraints = false
         connectionGridContainer.addSubview(grid)

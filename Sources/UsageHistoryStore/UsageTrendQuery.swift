@@ -78,16 +78,19 @@ public struct ActivityTrendReport: Sendable, Equatable {
     public let dailyBuckets: [ActivityDayBucket]
     public let hourlyBuckets: [HourActivityBucket]
     public let topPrograms: [TopShellProgram]
+    public let topProgramsByProvider: [String: [TopShellProgram]]
     public let earliestDate: Date?
     public let latestDate: Date?
 
     public init(summary: ActivitySummary, dailyBuckets: [ActivityDayBucket],
                 hourlyBuckets: [HourActivityBucket], topPrograms: [TopShellProgram],
+                topProgramsByProvider: [String: [TopShellProgram]] = [:],
                 earliestDate: Date?, latestDate: Date?) {
         self.summary = summary
         self.dailyBuckets = dailyBuckets
         self.hourlyBuckets = hourlyBuckets
         self.topPrograms = topPrograms
+        self.topProgramsByProvider = topProgramsByProvider
         self.earliestDate = earliestDate
         self.latestDate = latestDate
     }
@@ -141,6 +144,7 @@ public enum UsageTrendQuery {
         var activeDays = Set<Date>()
         var sessions = Set<SessionKey>()
         var programCounts: [String: Int] = [:]
+        var programCountsByProvider: [String: [String: Int]] = [:]
 
         var totalResponses = 0
         var totalOutputTokens = 0
@@ -256,6 +260,7 @@ public enum UsageTrendQuery {
 
             if let program = primaryProgram(from: sequence) {
                 programCounts[program, default: 0] += 1
+                programCountsByProvider[rowProvider, default: [:]][program, default: 0] += 1
             }
         }
 
@@ -308,6 +313,15 @@ public enum UsageTrendQuery {
             }
             .prefix(8)
 
+        let topByProvider = programCountsByProvider.mapValues { counts in
+            Array(counts.map { TopShellProgram(program: $0.key, count: $0.value) }
+                .sorted { lhs, rhs in
+                    if lhs.count != rhs.count { return lhs.count > rhs.count }
+                    return lhs.program < rhs.program
+                }
+                .prefix(8))
+        }
+
         let summary = ActivitySummary(
             responses: totalResponses,
             priorResponses: priorResponses,
@@ -324,6 +338,7 @@ public enum UsageTrendQuery {
             dailyBuckets: sortedDaily,
             hourlyBuckets: hourly,
             topPrograms: Array(topPrograms),
+            topProgramsByProvider: topByProvider,
             earliestDate: earliestDate,
             latestDate: latestDate)
     }

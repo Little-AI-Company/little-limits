@@ -212,10 +212,10 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
                 }
                 let initialNow = Date()
                 let since = range.since(now: initialNow)
-                if !self.userSelectedRange, range == .thirtyDays, let since {
-                    let initialMetrics = try await database.modelMetrics(since: since)
+                var previousMetrics: ModelMetricsReport?
+                for try await report in database.modelMetricsUpdates(since: since) {
                     guard !Task.isCancelled else { return }
-                    if initialMetrics.isEmpty {
+                    if !self.userSelectedRange, range == .thirtyDays, since != nil, report.isEmpty {
                         let allTime = try await database.modelMetrics(since: nil)
                         guard !Task.isCancelled else { return }
                         if !allTime.isEmpty {
@@ -225,11 +225,6 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
                             return
                         }
                     }
-                }
-
-                var previousMetrics: ModelMetricsReport?
-                for try await report in database.modelMetricsUpdates(since: since) {
-                    guard !Task.isCancelled else { return }
                     if let previousMetrics, previousMetrics == report { continue }
                     previousMetrics = report
                     if !self.model.isDemo, since == nil {
@@ -246,23 +241,14 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
                         calendar: calendar)
                     guard !Task.isCancelled else { return }
 
-                    let visibleProviders = Array(Set(report.models.map(\.provider)))
-                        .filter { provider == nil || $0 == provider }
                     var topProgramsByProvider: [HistoryProvider: [TopShellProgram]] = [:]
-                    if let provider {
-                        topProgramsByProvider[provider] = trends.topPrograms
-                    } else if visibleProviders.count == 1, let single = visibleProviders.first {
-                        topProgramsByProvider[single] = trends.topPrograms
-                    } else {
-                        for visibleProvider in visibleProviders {
-                            let providerTrends = try await database.activityTrends(
-                                since: effectiveSince,
-                                now: now,
-                                provider: visibleProvider.rawValue,
-                                calendar: calendar)
-                            guard !Task.isCancelled else { return }
-                            topProgramsByProvider[visibleProvider] = providerTrends.topPrograms
+                    for (rawProvider, programs) in trends.topProgramsByProvider {
+                        if let historyProvider = HistoryProvider(rawValue: rawProvider) {
+                            topProgramsByProvider[historyProvider] = programs
                         }
+                    }
+                    if let provider, topProgramsByProvider[provider] == nil {
+                        topProgramsByProvider[provider] = trends.topPrograms
                     }
 
                     let programsSnapshot = topProgramsByProvider

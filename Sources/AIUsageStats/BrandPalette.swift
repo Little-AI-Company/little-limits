@@ -56,8 +56,16 @@ enum BrandPalette {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byTruncatingTail
-        let foreground = button.isEnabled ? labelOnAccent : NSColor.disabledControlTextColor
-        button.bezelColor = button.isEnabled ? accentFill : nil
+        let isKeyActive = button.window?.isKeyWindow ?? true
+        let showsAccentBezel = button.isEnabled && isKeyActive
+        let foreground: NSColor = if !button.isEnabled {
+            NSColor.disabledControlTextColor
+        } else if showsAccentBezel {
+            labelOnAccent
+        } else {
+            label
+        }
+        button.bezelColor = showsAccentBezel ? accentFill : nil
         button.contentTintColor = foreground
         button.attributedTitle = NSAttributedString(string: resolvedTitle, attributes: [
             .foregroundColor: foreground,
@@ -90,6 +98,7 @@ enum BrandPalette {
 @MainActor
 final class PrimaryActionButton: NSButton {
     private var isApplyingStyle = false
+    private var windowObservers: [NSObjectProtocol] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -117,6 +126,26 @@ final class PrimaryActionButton: NSButton {
         didSet {
             if !isApplyingStyle { applyPrimaryStyle() }
         }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers = []
+        if let window {
+            let center = NotificationCenter.default
+            windowObservers = [
+                center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.applyPrimaryStyle() }
+                },
+                center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.applyPrimaryStyle() }
+                }
+            ]
+        }
+        applyPrimaryStyle()
     }
 
     override func viewDidChangeEffectiveAppearance() {

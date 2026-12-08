@@ -118,8 +118,62 @@ enum ModelsDemoHistory {
             generate(profile, end: end, calendar: calendar, generator: &generator, responses: &responses, commands: &commands)
         }
         try database.pool.write { db in
-            for response in responses { try response.insert(db) }
-            for command in commands { try command.insert(db) }
+            let responseStmt = try db.makeStatement(sql: """
+                INSERT INTO modelResponse (
+                    provider, responseID, sessionID, turnID, model, projectKey,
+                    requestedAt, completedAt, outputTokens, thinkingTokens,
+                    toolCallCount, hasParallelToolCalls
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """)
+            for response in responses {
+                try responseStmt.execute(arguments: [
+                    response.provider.rawValue,
+                    response.responseID,
+                    response.sessionID,
+                    response.turnID,
+                    response.model,
+                    response.projectKey,
+                    response.requestedAt,
+                    response.completedAt,
+                    response.outputTokens,
+                    response.thinkingTokens,
+                    response.toolCallCount,
+                    response.hasParallelToolCalls
+                ])
+            }
+            let commandStmt = try db.makeStatement(sql: """
+                INSERT INTO shellCommand (
+                    provider, commandID, responseID, sessionID, model, projectKey,
+                    executedAt, succeeded, characterCount, lineCount, searchProgram,
+                    pipesIntoHeadOrTail, runsGitStatus, runsGitCommit, inlineInterpreter,
+                    runsSavedScript, inlineScriptPurpose, inlineScriptLineCount,
+                    programSequence, classifierVersion
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """)
+            for command in commands {
+                try commandStmt.execute(arguments: [
+                    command.provider.rawValue,
+                    command.commandID,
+                    command.responseID,
+                    command.sessionID,
+                    command.model,
+                    command.projectKey,
+                    command.executedAt,
+                    command.succeeded,
+                    command.characterCount,
+                    command.lineCount,
+                    command.searchProgram.rawValue,
+                    command.pipesIntoHeadOrTail,
+                    command.runsGitStatus,
+                    command.runsGitCommit,
+                    command.inlineInterpreter.rawValue,
+                    command.runsSavedScript,
+                    command.inlineScriptPurpose?.rawValue,
+                    command.inlineScriptLineCount,
+                    command.programSequence,
+                    command.classifierVersion
+                ])
+            }
         }
         return database
     }

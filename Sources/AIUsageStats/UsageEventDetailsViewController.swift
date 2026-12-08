@@ -117,24 +117,37 @@ final class UsageEventDetailsViewController: NSViewController {
         group.alignment = .leading
         group.spacing = 3
         group.translatesAutoresizingMaskIntoConstraints = false
-        let label = NSTextField(wrappingLabelWithString: row.label)
+        let label = NSTextField(labelWithString: row.label)
         label.font = .systemFont(ofSize: 12, weight: .regular)
         label.textColor = BrandPalette.secondaryLabel
-        label.preferredMaxLayoutWidth = 328
-        let value = NSTextField(wrappingLabelWithString: row.value)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let value = NSTextField(labelWithString: row.value)
         value.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
         value.textColor = BrandPalette.label
-        value.preferredMaxLayoutWidth = 310
-        group.addArrangedSubview(label)
+        value.setContentHuggingPriority(.required, for: .horizontal)
+        value.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let valueSlot: NSView
         if let symbol = HomeText.stateSymbol(row.tone, size: 12) {
             let line = NSStackView(views: [symbol, value])
             line.orientation = .horizontal
             line.alignment = .centerY
             line.spacing = 4
-            group.addArrangedSubview(line)
+            line.setContentHuggingPriority(.required, for: .horizontal)
+            line.setContentCompressionResistancePriority(.required, for: .horizontal)
+            valueSlot = line
         } else {
-            group.addArrangedSubview(value)
+            valueSlot = value
         }
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let header = NSStackView(views: [label, spacer, valueSlot])
+        header.orientation = .horizontal
+        header.alignment = .firstBaseline
+        header.spacing = 8
+        group.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
         if let fraction = row.remainingFraction {
             let bar = QuotaBarView()
             bar.translatesAutoresizingMaskIntoConstraints = false

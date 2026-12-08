@@ -59,6 +59,8 @@ final class AddAccountSheetController: NSWindowController {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth + Self.margin * 2, height: 220),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Add Account"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.backgroundColor = BrandPalette.windowBackground
         window.isReleasedWhenClosed = false
         super.init(window: window)
