@@ -90,6 +90,7 @@ public struct ModelMetrics: Sendable, Equatable, Identifiable {
     public let parallelToolCallResponses: MetricRatio
 
     public let shellCommandCount: Int
+    public let shellCommandSuccess: MetricRatio
     public let grepSearches: MetricRatio
     public let headOrTailPipes: MetricRatio
     public let gitStatusPerCommit: MetricRatio
@@ -117,7 +118,7 @@ public struct ModelMetricsReport: Sendable, Equatable {
 }
 
 public enum ModelMetricsQuery {
-    private static let cacheFormatVersion = 1
+    private static let cacheFormatVersion = 2
 
     struct FetchResult: Sendable {
         let report: ModelMetricsReport
@@ -125,8 +126,11 @@ public enum ModelMetricsQuery {
         let needsCacheWrite: Bool
     }
 
-    public static func fetch(_ db: Database) throws -> ModelMetricsReport {
-        try fetchWithGeneration(db).report
+    public static func fetch(_ db: Database, since: Date? = nil) throws -> ModelMetricsReport {
+        if let since {
+            return try compute(db, since: since)
+        }
+        return try fetchWithGeneration(db).report
     }
 
     static func fetchCached(_ db: Database) throws -> ModelMetricsReport? {
@@ -156,7 +160,7 @@ public enum ModelMetricsQuery {
             arguments: [generation, cacheFormatVersion, data, generation])
     }
 
-    static func compute(_ db: Database) throws -> ModelMetricsReport {
+    static func compute(_ db: Database, since: Date? = nil) throws -> ModelMetricsReport {
         var models = ModelIndexTable()
         var responseTotals: [ResponseTotals] = []
         var speeds: [[Double]] = []
@@ -199,11 +203,22 @@ public enum ModelMetricsQuery {
         var maxCompletedNumber: Double?
 
         do {
-            let statement = try db.makeStatement(sql: """
-                SELECT provider, model, sessionID, turnID, requestedAt, completedAt,
-                       outputTokens, thinkingTokens, toolCallCount, hasParallelToolCalls
-                FROM modelResponse
-                """)
+            let statement: Statement
+            if let since {
+                statement = try db.makeStatement(sql: """
+                    SELECT provider, model, sessionID, turnID, requestedAt, completedAt,
+                           outputTokens, thinkingTokens, toolCallCount, hasParallelToolCalls
+                    FROM modelResponse
+                    WHERE completedAt >= ?
+                    """)
+                try statement.setArguments([since])
+            } else {
+                statement = try db.makeStatement(sql: """
+                    SELECT provider, model, sessionID, turnID, requestedAt, completedAt,
+                           outputTokens, thinkingTokens, toolCallCount, hasParallelToolCalls
+                    FROM modelResponse
+                    """)
+            }
             let sqlite = statement.sqliteStatement
             defer { sqlite3_reset(sqlite) }
 
@@ -340,12 +355,24 @@ public enum ModelMetricsQuery {
         var lastProjectIndex = -1
 
         do {
-            let statement = try db.makeStatement(sql: """
-                SELECT provider, model, projectKey, succeeded, characterCount, searchProgram,
-                       pipesIntoHeadOrTail, runsGitStatus, runsGitCommit, inlineInterpreter,
-                       runsSavedScript, inlineScriptPurpose, inlineScriptLineCount
-                FROM shellCommand
-                """)
+            let statement: Statement
+            if let since {
+                statement = try db.makeStatement(sql: """
+                    SELECT provider, model, projectKey, succeeded, characterCount, searchProgram,
+                           pipesIntoHeadOrTail, runsGitStatus, runsGitCommit, inlineInterpreter,
+                           runsSavedScript, inlineScriptPurpose, inlineScriptLineCount
+                    FROM shellCommand
+                    WHERE executedAt >= ?
+                    """)
+                try statement.setArguments([since])
+            } else {
+                statement = try db.makeStatement(sql: """
+                    SELECT provider, model, projectKey, succeeded, characterCount, searchProgram,
+                           pipesIntoHeadOrTail, runsGitStatus, runsGitCommit, inlineInterpreter,
+                           runsSavedScript, inlineScriptPurpose, inlineScriptLineCount
+                    FROM shellCommand
+                    """)
+            }
             let sqlite = statement.sqliteStatement
             defer { sqlite3_reset(sqlite) }
 
@@ -361,6 +388,13 @@ public enum ModelMetricsQuery {
                 ensureSlot(modelIndex)
 
                 commandTotals[modelIndex].commands += 1
+
+                if sqlite3_column_type(sqlite, 3) != SQLITE_NULL {
+                    commandTotals[modelIndex].knownSuccess += 1
+                    if sqlite3_column_int64(sqlite, 3) == 1 {
+                        commandTotals[modelIndex].succeeded += 1
+                    }
+                }
 
                 if equalsLiteral(sqlite, column: 5, "grep") {
                     commandTotals[modelIndex].grep += 1
@@ -450,6 +484,7 @@ public enum ModelMetricsQuery {
                 thinkingTokens: MetricRatio(count: response.thinking, total: response.output),
                 parallelToolCallResponses: MetricRatio(count: response.parallel, total: response.responses),
                 shellCommandCount: command.commands,
+                shellCommandSuccess: MetricRatio(count: command.succeeded, total: command.knownSuccess),
                 grepSearches: MetricRatio(count: command.grep, total: command.grep + command.ripgrep),
                 headOrTailPipes: MetricRatio(count: command.headOrTail, total: command.commands),
                 gitStatusPerCommit: MetricRatio(count: command.gitStatus, total: command.gitCommit),
@@ -703,7 +738,8 @@ public enum ModelMetricsQuery {
     }
 
     private struct CommandTotals {
-        var commands = 0, grep = 0, ripgrep = 0, headOrTail = 0, gitStatus = 0, gitCommit = 0
+        var commands = 0, succeeded = 0, knownSuccess = 0
+        var grep = 0, ripgrep = 0, headOrTail = 0, gitStatus = 0, gitCommit = 0
         var python = 0, javascript = 0, savedScript = 0
     }
 
@@ -752,6 +788,7 @@ private struct CachedModelMetrics: Codable {
     let thinkingTokens: CachedMetricRatio
     let parallelToolCallResponses: CachedMetricRatio
     let shellCommandCount: Int
+    let shellCommandSuccess: CachedMetricRatio
     let grepSearches: CachedMetricRatio
     let headOrTailPipes: CachedMetricRatio
     let gitStatusPerCommit: CachedMetricRatio
@@ -772,6 +809,7 @@ private struct CachedModelMetrics: Codable {
         thinkingTokens = CachedMetricRatio(metrics.thinkingTokens)
         parallelToolCallResponses = CachedMetricRatio(metrics.parallelToolCallResponses)
         shellCommandCount = metrics.shellCommandCount
+        shellCommandSuccess = CachedMetricRatio(metrics.shellCommandSuccess)
         grepSearches = CachedMetricRatio(metrics.grepSearches)
         headOrTailPipes = CachedMetricRatio(metrics.headOrTailPipes)
         gitStatusPerCommit = CachedMetricRatio(metrics.gitStatusPerCommit)
@@ -789,7 +827,8 @@ private struct CachedModelMetrics: Codable {
             provider: provider, model: model, responseCount: responseCount,
             outputSpeed: outputSpeed?.distribution, stepsPerTurn: stepsPerTurn?.distribution,
             thinkingTokens: thinkingTokens.ratio, parallelToolCallResponses: parallelToolCallResponses.ratio,
-            shellCommandCount: shellCommandCount, grepSearches: grepSearches.ratio,
+            shellCommandCount: shellCommandCount, shellCommandSuccess: shellCommandSuccess.ratio,
+            grepSearches: grepSearches.ratio,
             headOrTailPipes: headOrTailPipes.ratio, gitStatusPerCommit: gitStatusPerCommit.ratio,
             commandLength: commandLength?.distribution, inlinePython: inlinePython.ratio,
             inlineJavaScript: inlineJavaScript.ratio, savedScriptRuns: savedScriptRuns.ratio,
@@ -819,7 +858,12 @@ extension HistoryDatabase {
         try pool.read(ModelMetricsQuery.fetchCached)
     }
 
-    public func modelMetrics() async throws -> ModelMetricsReport {
+    public func modelMetrics(since: Date? = nil) async throws -> ModelMetricsReport {
+        if let since {
+            return try await pool.read { db in
+                try ModelMetricsQuery.compute(db, since: since)
+            }
+        }
         let result = try await pool.read(ModelMetricsQuery.fetchWithGeneration)
         if result.needsCacheWrite, let generation = result.generation,
            let encoded = try? ModelMetricsQuery.encodeCache(result.report) {
@@ -830,10 +874,13 @@ extension HistoryDatabase {
         return result.report
     }
 
-    public func modelMetricsUpdates() -> AsyncValueObservation<ModelMetricsReport> {
+    public func modelMetricsUpdates(since: Date? = nil) -> AsyncValueObservation<ModelMetricsReport> {
         let pool = self.pool
         return ValueObservation
             .tracking(region: Table(ModelResponse.databaseTableName), Table(ShellCommandRecord.databaseTableName)) { db in
+                if let since {
+                    return try ModelMetricsQuery.compute(db, since: since)
+                }
                 let result = try ModelMetricsQuery.fetchWithGeneration(db)
                 if result.needsCacheWrite, let generation = result.generation,
                    let encoded = try? ModelMetricsQuery.encodeCache(result.report) {

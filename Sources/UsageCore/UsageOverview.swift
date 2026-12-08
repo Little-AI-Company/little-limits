@@ -48,6 +48,7 @@ public struct UsageOverview: Equatable, Sendable {
             let provider: Provider
             let identity: String
             let proposed: String
+            let hasCustomLabel: Bool
         }
         let drafts = profiles.map { profile in
             let email = profile.providerEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,10 +58,13 @@ public struct UsageOverview: Equatable, Sendable {
                 let part = String(email[..<separator])
                 return part.isEmpty ? nil : part
             }
+            let custom = profile.customLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let customName = custom?.isEmpty == false ? custom : nil
             let savedLabel = profile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             let identity = verified ?? (savedLabel.isEmpty ? "\(profile.provider.title) Account" : savedLabel)
-            let proposed = localPart ?? (savedLabel.isEmpty && verified == nil ? "Account" : identity)
-            return Draft(id: profile.id, provider: profile.provider, identity: identity, proposed: proposed)
+            let proposed = customName ?? localPart ?? (savedLabel.isEmpty && verified == nil ? "Account" : identity)
+            return Draft(id: profile.id, provider: profile.provider, identity: identity, proposed: proposed,
+                         hasCustomLabel: customName != nil)
         }
         var proposedCounts: [Provider: [String: Int]] = [:]
         var identityCounts: [Provider: [String: Int]] = [:]
@@ -74,7 +78,8 @@ public struct UsageOverview: Equatable, Sendable {
         }
         var collisionGroups: [Provider: [String: [Draft]]] = [:]
         for draft in drafts {
-            guard (proposedCounts[draft.provider]?[draft.proposed] ?? 0) > 1,
+            guard !draft.hasCustomLabel,
+                  (proposedCounts[draft.provider]?[draft.proposed] ?? 0) > 1,
                   (identityCounts[draft.provider]?[draft.identity] ?? 0) > 1 else { continue }
             var providerGroups = collisionGroups[draft.provider] ?? [:]
             providerGroups[draft.identity, default: []].append(draft)
@@ -94,7 +99,7 @@ public struct UsageOverview: Equatable, Sendable {
             let proposedCount = proposedCounts[draft.provider]?[draft.proposed] ?? 0
             let identityCount = identityCounts[draft.provider]?[draft.identity] ?? 0
             let label: String
-            if proposedCount <= 1 {
+            if draft.hasCustomLabel || proposedCount <= 1 {
                 label = draft.proposed
             } else if identityCount <= 1 {
                 label = draft.identity

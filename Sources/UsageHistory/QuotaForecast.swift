@@ -71,6 +71,21 @@ public struct QuotaResetEvent: Sendable, Equatable {
     }
 }
 
+public typealias QuotaPoint = QuotaProjectionPoint
+public typealias QuotaReadingRecord = QuotaReading
+
+public struct AccountProjection: Sendable, Equatable {
+    public let remainingAtReset: Double?
+    public let reachesZeroAt: Date?
+    public let points: [QuotaPoint]
+
+    public init(remainingAtReset: Double?, reachesZeroAt: Date?, points: [QuotaPoint]) {
+        self.remainingAtReset = remainingAtReset
+        self.reachesZeroAt = reachesZeroAt
+        self.points = points
+    }
+}
+
 public struct QuotaProjection: Sendable, Equatable {
     public let points: [QuotaProjectionPoint]
     public let resets: [QuotaResetEvent]
@@ -139,9 +154,11 @@ public enum QuotaForecast {
     }
 
     public static func drainRate(provider: HistoryProvider, history: [QuotaReading], counted: [CountedQuota],
-                                 now: Date) -> QuotaDrainRate? {
+                                 now: Date, lookbackHours: Double = 24) -> QuotaDrainRate? {
         let countedIDs = Set(counted.map(\.accountID))
-        let start = now.addingTimeInterval(-drainLookback)
+        let lookbackSeconds = max(0, lookbackHours) * 3_600
+        guard lookbackSeconds > 0 else { return nil }
+        let start = now.addingTimeInterval(-lookbackSeconds)
         let byAccount = Dictionary(grouping: history.filter {
             $0.provider == provider && countedIDs.contains($0.accountID) && $0.observedAt <= now
         }, by: \.accountID)
@@ -207,6 +224,109 @@ public enum QuotaForecast {
         }
         return QuotaProjection(points: points, resets: resets, reachesZeroAt: reachesZeroAt,
                                capacityPercent: capacity)
+    }
+
+    public static func accountProjection(currentRemaining: Double, resetsAt: Date?, drainPerHour: Double,
+                                         now: Date) -> AccountProjection {
+        let startRemaining = currentRemaining.isFinite ? min(100, max(0, currentRemaining)) : 0
+        let rate = drainPerHour.isFinite ? max(0, drainPerHour) : 0
+        let maxHorizon = ForecastHorizon.sevenDays.duration
+
+        if let resetsAt, resetsAt <= now {
+            return AccountProjection(
+                remainingAtReset: nil,
+                reachesZeroAt: startRemaining <= 0 ? now : nil,
+                points: [QuotaPoint(date: now, remainingPercent: startRemaining)])
+        }
+
+        let remainingAtReset: Double?
+        let end: Date
+        if let resetsAt {
+            let intervalToReset = resetsAt.timeIntervalSince(now)
+            remainingAtReset = min(100, max(0, startRemaining - rate * (intervalToReset / 3_600)))
+            end = now.addingTimeInterval(min(intervalToReset, maxHorizon))
+        } else {
+            remainingAtReset = nil
+            end = now.addingTimeInterval(maxHorizon)
+        }
+
+        let reachesZeroAt: Date?
+        if startRemaining <= 0 {
+            reachesZeroAt = now
+        } else if rate > 0 {
+            let zeroDate = now.addingTimeInterval((startRemaining / rate) * 3_600)
+            if let resetsAt {
+                reachesZeroAt = zeroDate <= resetsAt ? zeroDate : nil
+            } else {
+                reachesZeroAt = zeroDate
+            }
+        } else {
+            reachesZeroAt = nil
+        }
+
+        func remaining(at date: Date) -> Double {
+            let elapsedHours = max(0, date.timeIntervalSince(now) / 3_600)
+            return min(100, max(0, startRemaining - rate * elapsedHours))
+        }
+
+        var points = [QuotaPoint(date: now, remainingPercent: startRemaining)]
+        var insertedZero = startRemaining <= 0
+        var hour = 1
+        while true {
+            let step = now.addingTimeInterval(TimeInterval(hour) * 3_600)
+            if step >= end { break }
+            if !insertedZero, let zeroDate = reachesZeroAt, zeroDate > points.last!.date, zeroDate < step {
+                points.append(QuotaPoint(date: zeroDate, remainingPercent: 0))
+                insertedZero = true
+            }
+            points.append(QuotaPoint(date: step, remainingPercent: remaining(at: step)))
+            if remaining(at: step) <= 0 { insertedZero = true }
+            hour += 1
+        }
+        if !insertedZero, let zeroDate = reachesZeroAt, zeroDate > points.last!.date, zeroDate < end {
+            points.append(QuotaPoint(date: zeroDate, remainingPercent: 0))
+        }
+        if end > points.last!.date {
+            points.append(QuotaPoint(date: end, remainingPercent: remaining(at: end)))
+        }
+        return AccountProjection(remainingAtReset: remainingAtReset, reachesZeroAt: reachesZeroAt, points: points)
+    }
+
+    public static func countExhaustions(readings: [QuotaReadingRecord]) -> Int {
+        struct StreamKey: Hashable {
+            let accountID: UUID
+            let windowID: String
+        }
+        let grouped = Dictionary(grouping: readings) { StreamKey(accountID: $0.accountID, windowID: $0.windowID) }
+        var total = 0
+        for group in grouped.values {
+            let sorted = group.sorted { $0.observedAt < $1.observedAt }
+            var inExhaustedState = false
+            var lastReset: Date?
+            var hasPrevious = false
+            for reading in sorted {
+                guard reading.usedPercent.isFinite else { continue }
+                if hasPrevious {
+                    let resetChanged = !isSameReset(lastReset, reading.resetsAt)
+                    let previousResetPassed = lastReset.map { $0 <= reading.observedAt } ?? false
+                    if resetChanged || previousResetPassed {
+                        inExhaustedState = false
+                    }
+                }
+                let remaining = 100 - reading.usedPercent
+                if remaining <= 0 {
+                    if !inExhaustedState {
+                        total += 1
+                        inExhaustedState = true
+                    }
+                } else {
+                    inExhaustedState = false
+                }
+                lastReset = reading.resetsAt
+                hasPrevious = true
+            }
+        }
+        return total
     }
 
     public static func historySegments(readings: [QuotaReading], now: Date) -> [QuotaHistorySegment] {

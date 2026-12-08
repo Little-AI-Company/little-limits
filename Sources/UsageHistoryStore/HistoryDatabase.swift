@@ -123,6 +123,23 @@ public final class HistoryDatabase: Sendable {
                 }
             }
         }
+        migrator.registerMigration("v6-trend-indexes") { db in
+            try db.create(
+                index: "quotaReadingAccountWindowObserved",
+                on: QuotaReading.databaseTableName,
+                columns: ["accountID", "windowID", "observedAt"],
+                ifNotExists: true)
+            try db.create(
+                index: "modelResponseCompletedAt",
+                on: ModelResponse.databaseTableName,
+                columns: ["completedAt"],
+                ifNotExists: true)
+            try db.create(
+                index: "shellCommandExecutedAt",
+                on: ShellCommandRecord.databaseTableName,
+                columns: ["executedAt"],
+                ifNotExists: true)
+        }
         return migrator
     }
 }

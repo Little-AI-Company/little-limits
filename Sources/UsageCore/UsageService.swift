@@ -16,6 +16,7 @@ public actor UsageService {
         let authorization: ClaudeAuthorization
         let profileID: UUID
         let label: String?
+        let customLabel: String?
         let generation: Int
     }
     private var claudeAuthorizations: [UUID: PendingClaudeAuthorization] = [:]
@@ -43,7 +44,8 @@ public actor UsageService {
         self.claudeCredentials = claudeCredentials
     }
 
-    public func prepareClaudeSignIn(existingProfileID: UUID? = nil, label: String? = nil) throws -> ClaudeAuthorizationRequest {
+    public func prepareClaudeSignIn(existingProfileID: UUID? = nil, label: String? = nil,
+                                    customLabel: String? = nil) throws -> ClaudeAuthorizationRequest {
         try ensureLoaded()
         try retryClaudeCredentialCleanup(allowInteraction: true)
         if let existingProfileID {
@@ -53,10 +55,12 @@ public actor UsageService {
         }
         let profileID = existingProfileID ?? UUID()
         let authorization = try ClaudeAuthorization()
-        let validName = try label.map(validLabel)
+        let trimmedCustom = normalizedCustomLabel(customLabel)
+        let validName = try trimmedCustom ?? label.map(validLabel)
         generations[profileID, default: 0] += 1
         claudeAuthorizations[authorization.request.id] = PendingClaudeAuthorization(
-            authorization: authorization, profileID: profileID, label: validName, generation: generations[profileID, default: 0])
+            authorization: authorization, profileID: profileID, label: validName, customLabel: trimmedCustom,
+            generation: generations[profileID, default: 0])
         return authorization.request
     }
 
@@ -108,10 +112,13 @@ public actor UsageService {
         }
         let reportedEmail = providerProfile.account.email?.trimmingCharacters(in: .whitespacesAndNewlines)
         let verifiedEmail = existing?.providerAccountID == nil ? nil : existing?.providerEmail
+        let resolvedCustomLabel = pending.customLabel ?? existing?.customLabel
+        let resolvedLabel = resolvedCustomLabel ?? existing?.label ?? pending.label ?? providerProfile.account.email ?? "Claude Account"
         let profile = AccountProfile(id: pending.profileID, provider: .claude,
-                                     label: existing?.label ?? pending.label ?? providerProfile.account.email ?? "Claude Account",
+                                     label: resolvedLabel,
                                      source: .claudeOAuth, providerAccountID: identity,
-                                     providerEmail: reportedEmail?.isEmpty == false ? reportedEmail : verifiedEmail)
+                                     providerEmail: reportedEmail?.isEmpty == false ? reportedEmail : verifiedEmail,
+                                     customLabel: resolvedCustomLabel)
         let credentials = try token.credentials(identity: identity)
         let previousCredentials = try claudeCredentials.read(accountID: profile.id, allowInteraction: true)
         if previousCredentials == nil { try storage.markClaudeCredentialForCleanup(accountID: profile.id) }
@@ -265,15 +272,18 @@ public actor UsageService {
         return profile
     }
 
-    public func importAntigravityCLI(label: String, configurationURL: URL? = nil) throws -> AccountProfile {
+    public func importAntigravityCLI(label: String, configurationURL: URL? = nil,
+                                     customLabel: String? = nil) throws -> AccountProfile {
         try ensureLoaded()
         let sourceURL = (configurationURL ?? AntigravityCaptureInstallation.defaultConfigurationURL)
             .standardizedFileURL.resolvingSymlinksInPath()
         if let existing = configuration.profiles.first(where: { $0.provider == .google && $0.sourcePath == sourceURL.path }) {
             return existing
         }
-        let profile = AccountProfile(provider: .google, label: try validLabel(label), source: .antigravityCLI,
-                                     sourcePath: sourceURL.path)
+        let trimmedCustom = normalizedCustomLabel(customLabel)
+        let resolvedLabel = try trimmedCustom ?? validLabel(label)
+        let profile = AccountProfile(provider: .google, label: resolvedLabel, source: .antigravityCLI,
+                                     sourcePath: sourceURL.path, customLabel: trimmedCustom)
         let stableHelper = storage.directory.appendingPathComponent("UsageCapture")
         guard FileManager.default.isExecutableFile(atPath: captureHelperURL.path) else {
             throw UsageError.invalidConfiguration("Usage capture helper is missing. Open the packaged Little Limits app.")
@@ -319,7 +329,7 @@ public actor UsageService {
                                                                       helperURL: stableHelper, storageDirectory: storage.directory)
         let updatedProfile = AccountProfile(id: existing.id, provider: .google, label: existing.label, source: .antigravityCLI,
                                             providerAccountID: existing.providerAccountID, providerEmail: existing.providerEmail,
-                                            sourcePath: sourceURL.path)
+                                            sourcePath: sourceURL.path, customLabel: existing.customLabel)
         var updated = configuration
         updated.profiles[index] = updatedProfile
         updated.captureInstallations[id.uuidString] = installation
@@ -334,13 +344,15 @@ public actor UsageService {
         return updatedProfile
     }
 
-    public func createCodexProfile(label: String) throws -> AccountProfile {
+    public func createCodexProfile(label: String, customLabel: String? = nil) throws -> AccountProfile {
         try ensureLoaded()
         let identifier = UUID()
         let home = storage.directory.appendingPathComponent("Profiles", isDirectory: true)
             .appendingPathComponent(identifier.uuidString, isDirectory: true).appendingPathComponent("Codex", isDirectory: true)
-        let profile = AccountProfile(id: identifier, provider: .codex, label: try validLabel(label),
-                                     source: .codexCLI, sourcePath: home.path)
+        let trimmedCustom = normalizedCustomLabel(customLabel)
+        let resolvedLabel = try trimmedCustom ?? validLabel(label)
+        let profile = AccountProfile(id: identifier, provider: .codex, label: resolvedLabel,
+                                     source: .codexCLI, sourcePath: home.path, customLabel: trimmedCustom)
         _ = try codexExecutable()
         try UsagePaths.writePrivate(Data("cli_auth_credentials_store = \"keyring\"\n".utf8),
                                     to: home.appendingPathComponent("config.toml"))
@@ -370,9 +382,43 @@ public actor UsageService {
         return CodexCurrentLogin(email: email?.isEmpty == false ? email : nil, home: home)
     }
 
-    public func createCodexProfileUsingCurrentLogin(label: String) async throws -> AccountProfile {
+    public func discoverLocalSetups(includeGoogle: Bool) async -> LocalAccountDiscovery {
+        try? ensureLoaded()
+        let codexAvailable = (try? codexExecutable()) != nil
+        let codexHome = codexDefaultHome
+        let codexImported = configuration.profiles.contains {
+            $0.provider == .codex && ($0.source == .codexDefaultLogin || $0.sourcePath == codexHome.path)
+        }
+        let codexLogin = codexAvailable ? await currentCodexLogin() : nil
+        let antigravityURL = AntigravityCaptureInstallation.defaultConfigurationURL
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let antigravityPath = antigravityURL.path
+        let antigravityExists: Bool
+        let antigravityImported: Bool
+        if includeGoogle {
+            var isDirectory: ObjCBool = false
+            antigravityExists = FileManager.default.fileExists(atPath: antigravityPath, isDirectory: &isDirectory)
+                && isDirectory.boolValue
+            antigravityImported = configuration.profiles.contains {
+                $0.provider == .google && $0.sourcePath == antigravityPath
+            }
+        } else {
+            antigravityExists = false
+            antigravityImported = false
+        }
+        return LocalAccountDiscovery(
+            codexExecutableAvailable: codexAvailable,
+            codexCurrentLogin: codexLogin,
+            codexDefaultAlreadyImported: codexImported,
+            antigravityDefaultDirectoryExists: antigravityExists,
+            antigravityDefaultAlreadyImported: antigravityImported,
+            antigravityDefaultPath: antigravityPath)
+    }
+
+    public func createCodexProfileUsingCurrentLogin(label: String, customLabel: String? = nil) async throws -> AccountProfile {
         try ensureLoaded()
-        let name = try validLabel(label)
+        let trimmedCustom = normalizedCustomLabel(customLabel)
+        let name = try trimmedCustom ?? validLabel(label)
         let home = codexDefaultHome
         guard FileManager.default.fileExists(atPath: home.path) else {
             throw UsageError.authenticationRequired("The Codex CLI on this Mac is not signed in. Choose Sign In with a Different Account… instead.")
@@ -391,7 +437,7 @@ public actor UsageService {
         let email = result.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
         let profile = AccountProfile(id: identifier, provider: .codex, label: name, source: .codexDefaultLogin,
                                      providerAccountID: identity, providerEmail: email?.isEmpty == false ? email : nil,
-                                     sourcePath: home.path)
+                                     sourcePath: home.path, customLabel: trimmedCustom)
         var updated = configuration
         updated.profiles.append(profile)
         updated.snapshots.append(result.snapshot)
@@ -435,13 +481,26 @@ public actor UsageService {
         return "cd \(ClaudeCaptureInstallation.shellQuote(sourcePath)) && env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=\(ClaudeCaptureInstallation.shellQuote(sourcePath)) \(ClaudeCaptureInstallation.shellQuote(try codexExecutable().path)) login"
     }
 
-    public func renameAccount(id: UUID, label: String) throws {
+    @discardableResult
+    public func renameAccount(id: UUID, label: String?) throws -> AccountProfile {
         try ensureLoaded()
-        guard let index = configuration.profiles.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = configuration.profiles.firstIndex(where: { $0.id == id }) else {
+            throw UsageError.invalidConfiguration("Account profile was not found.")
+        }
         var updated = configuration
-        updated.profiles[index].label = try validLabel(label)
+        var profile = updated.profiles[index]
+        if let trimmed = normalizedCustomLabel(label) {
+            profile.customLabel = trimmed
+            profile.label = trimmed
+        } else {
+            profile.customLabel = nil
+            let email = profile.providerEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
+            profile.label = (email?.isEmpty == false ? email : nil) ?? "\(profile.provider.title) Account"
+        }
+        updated.profiles[index] = profile
         try storage.save(updated)
         configuration = updated
+        return profile
     }
 
     public func moveAccount(id: UUID, toIndex index: Int) throws {
@@ -495,6 +554,9 @@ public actor UsageService {
         }
         configuration = updated
         try? FileManager.default.removeItem(at: UsagePaths.captureURL(profileID: id, directory: storage.directory))
+        if removingProfile?.source == .codexCLI {
+            removeAppOwnedProfileDirectory(id: id)
+        }
     }
 
     public func setManualCredit(accountID: UUID, credit: CreditBalance) throws {
@@ -644,9 +706,20 @@ public actor UsageService {
     public func refreshAll() async -> [AccountSnapshot] {
         do { try ensureLoaded() } catch { return [] }
         let identifiers = configuration.profiles.map(\.id)
-        var results: [AccountSnapshot] = []
-        for identifier in identifiers { results.append(await refreshAccount(id: identifier)) }
-        return results
+        guard !identifiers.isEmpty else { return [] }
+        var ordered = Array<AccountSnapshot?>(repeating: nil, count: identifiers.count)
+        await withTaskGroup(of: (Int, AccountSnapshot).self) { group in
+            for (index, identifier) in identifiers.enumerated() {
+                group.addTask {
+                    let snapshot = await self.refreshAccount(id: identifier)
+                    return (index, snapshot)
+                }
+            }
+            for await (index, snapshot) in group {
+                ordered[index] = snapshot
+            }
+        }
+        return ordered.compactMap { $0 }
     }
 
     private func fetch(_ profile: AccountProfile, generation: Int) async -> AccountSnapshot {
@@ -686,12 +759,15 @@ public actor UsageService {
                 observed = result.snapshot
                 if let identity = result.accountIdentity,
                    let index = configuration.profiles.firstIndex(where: { $0.id == profile.id }) {
+                    let current = configuration.profiles[index]
                     let reportedEmail = result.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
                     let knownEmail = profile.providerAccountID == identity ? profile.providerEmail : nil
                     let email = reportedEmail?.isEmpty == false ? reportedEmail : knownEmail
                     configuration.profiles[index] = AccountProfile(id: profile.id, provider: profile.provider,
-                                                                  label: configuration.profiles[index].label, source: profile.source,
-                                                                  providerAccountID: identity, providerEmail: email, sourcePath: profile.sourcePath)
+                                                                  label: current.label, source: profile.source,
+                                                                  providerAccountID: identity, providerEmail: email,
+                                                                  sourcePath: profile.sourcePath,
+                                                                  customLabel: current.customLabel)
                 }
             } else {
                 let url = UsagePaths.captureURL(profileID: profile.id, directory: storage.directory)
@@ -713,12 +789,14 @@ public actor UsageService {
                         throw UsageError.authenticationRequired("This Google account (\(email)) is already listed. Remove this duplicate profile, or use a separate Antigravity directory.")
                     }
                     if let index = configuration.profiles.firstIndex(where: { $0.id == profile.id }) {
+                        let current = configuration.profiles[index]
                         configuration.profiles[index] = AccountProfile(id: profile.id, provider: profile.provider,
-                                                                      label: configuration.profiles[index].label,
+                                                                      label: current.label,
                                                                       source: profile.source,
                                                                       providerAccountID: identity,
                                                                       providerEmail: email,
-                                                                      sourcePath: profile.sourcePath)
+                                                                      sourcePath: profile.sourcePath,
+                                                                      customLabel: current.customLabel)
                     }
                 }
                 let currentWindows = capture.windows.filter { $0.isActive != false }
@@ -874,5 +952,32 @@ public actor UsageService {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw UsageError.invalidConfiguration("Enter an account name.") }
         return trimmed
+    }
+
+    private func normalizedCustomLabel(_ label: String?) -> String? {
+        guard let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private func removeAppOwnedProfileDirectory(id: UUID) {
+        let profilesRoot = storage.directory
+            .appendingPathComponent("Profiles", isDirectory: true)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        let target = profilesRoot
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+            .standardizedFileURL
+        guard FileManager.default.fileExists(atPath: target.path),
+              (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+            return
+        }
+        let resolvedTarget = target.resolvingSymlinksInPath()
+        let rootPrefix = profilesRoot.path.hasSuffix("/") ? profilesRoot.path : profilesRoot.path + "/"
+        guard resolvedTarget.path.hasPrefix(rootPrefix),
+              resolvedTarget.path != profilesRoot.path,
+              resolvedTarget.deletingLastPathComponent().path == profilesRoot.path else {
+            return
+        }
+        try? FileManager.default.removeItem(at: resolvedTarget)
     }
 }

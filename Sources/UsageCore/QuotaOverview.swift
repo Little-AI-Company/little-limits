@@ -245,32 +245,99 @@ public enum AccountSortOrder: String, CaseIterable, Sendable {
     case saved
     case mostRemaining
     case soonestUsable
+    case useFirst
+
+    public var title: String {
+        switch self {
+        case .saved: "Saved Order"
+        case .mostRemaining: "Most Remaining"
+        case .soonestUsable: "Soonest Usable"
+        case .useFirst: "Use First"
+        }
+    }
 
     public func sorted(_ accounts: [UsageOverviewAccount], now: Date) -> [UsageOverviewAccount] {
         guard self != .saved else { return accounts }
-        let keyed = accounts.enumerated().map { offset, account -> (offset: Int, account: UsageOverviewAccount, key: (Int, Double)) in
-            (offset, account, key(account, now: now))
+        let recommendedIDs: Set<UUID>
+        if self == .useFirst {
+            recommendedIDs = Self.recommendedAccountIDs(in: accounts, now: now)
+        } else {
+            recommendedIDs = []
+        }
+        let keyed = accounts.enumerated().map { offset, account -> (offset: Int, account: UsageOverviewAccount, key: (Int, Double, Double)) in
+            (offset, account, key(account, now: now, recommendedIDs: recommendedIDs))
         }
         return keyed.sorted { lhs, rhs in
             if lhs.key.0 != rhs.key.0 { return lhs.key.0 < rhs.key.0 }
             if lhs.key.1 != rhs.key.1 { return lhs.key.1 < rhs.key.1 }
+            if lhs.key.2 != rhs.key.2 { return lhs.key.2 < rhs.key.2 }
             return lhs.offset < rhs.offset
         }.map(\.account)
     }
 
-    private func key(_ account: UsageOverviewAccount, now: Date) -> (Int, Double) {
+    private static func recommendedAccountIDs(in accounts: [UsageOverviewAccount], now: Date) -> Set<UUID> {
+        let calendar = Calendar(identifier: .gregorian)
+        var picked = Set<UUID>()
+        for provider in Set(accounts.map { $0.profile.provider }) {
+            let pick = UseNowRule.pick(provider: provider, accounts: accounts, now: now, calendar: calendar)
+            guard pick.outcome == .picked, let shortLabel = pick.shortLabel else { continue }
+            if let match = accounts.first(where: {
+                $0.profile.provider == provider && LimitsDigest.sanitizedLabel($0.shortIdentity) == shortLabel
+            }) {
+                picked.insert(match.id)
+            }
+        }
+        return picked
+    }
+
+    private func key(_ account: UsageOverviewAccount, now: Date, recommendedIDs: Set<UUID>) -> (Int, Double, Double) {
         switch self {
         case .saved:
-            return (0, 0)
+            return (0, 0, 0)
         case .mostRemaining:
-            guard case let .available(remaining, _, _) = account.summary else { return (1, 0) }
-            return (0, -remaining)
+            guard case let .available(remaining, _, _) = account.summary else { return (1, 0, 0) }
+            return (0, -remaining, 0)
         case .soonestUsable:
             switch AccountUsability(snapshot: account.snapshot, now: now) {
-            case .usable: return (0, 0)
-            case .exhausted(let date?): return (1, date.timeIntervalSince(now))
-            case .exhausted(nil): return (2, 0)
-            case .unknown: return (3, 0)
+            case .usable: return (0, 0, 0)
+            case .exhausted(let date?): return (1, date.timeIntervalSince(now), 0)
+            case .exhausted(nil): return (2, 0, 0)
+            case .unknown: return (3, 0, 0)
+            }
+        case .useFirst:
+            let windows = account.snapshot?.currentWindows ?? []
+            let weekly = windows.first { $0.role == .weekly }
+            let weeklyLeft = weekly?.utilizationPercent.map { 100 - $0 }
+            let hoursToReset = weekly?.resetsAt.flatMap { $0 > now ? $0.timeIntervalSince(now) / 3_600 : nil }
+            let perHour = weeklyLeft.flatMap { left in
+                hoursToReset.map { left / max($0, 1.0 / 60) }
+            }
+            if recommendedIDs.contains(account.id) {
+                if let perHour {
+                    return (0, -perHour, -(weeklyLeft ?? 0))
+                }
+                return (1, -(weeklyLeft ?? 0), 0)
+            }
+            switch AccountUsability(snapshot: account.snapshot, now: now) {
+            case .usable:
+                if let perHour {
+                    return (2, -perHour, -(weeklyLeft ?? 0))
+                }
+                let fallbackRemaining: Double
+                if let weeklyLeft {
+                    fallbackRemaining = weeklyLeft
+                } else if case let .available(remaining, _, _) = account.summary {
+                    fallbackRemaining = remaining
+                } else {
+                    fallbackRemaining = -1
+                }
+                return (3, -fallbackRemaining, 0)
+            case .exhausted(let date?):
+                return (4, date.timeIntervalSince(now), 0)
+            case .exhausted(nil):
+                return (5, 0, 0)
+            case .unknown:
+                return (6, 0, 0)
             }
         }
     }

@@ -32,9 +32,11 @@ public struct AccountProfile: Identifiable, Codable, Sendable, Equatable {
     public let providerAccountID: String?
     public let providerEmail: String?
     public let sourcePath: String?
+    public var customLabel: String?
 
     public init(id: UUID = UUID(), provider: Provider, label: String, source: AccountSource,
-                providerAccountID: String? = nil, providerEmail: String? = nil, sourcePath: String? = nil) {
+                providerAccountID: String? = nil, providerEmail: String? = nil, sourcePath: String? = nil,
+                customLabel: String? = nil) {
         self.id = id
         self.provider = provider
         self.label = label
@@ -42,12 +44,61 @@ public struct AccountProfile: Identifiable, Codable, Sendable, Equatable {
         self.providerAccountID = providerAccountID
         self.providerEmail = providerEmail
         self.sourcePath = sourcePath
+        self.customLabel = customLabel
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, provider, label, source, providerAccountID, providerEmail, sourcePath, customLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try values.decode(UUID.self, forKey: .id),
+                  provider: try values.decode(Provider.self, forKey: .provider),
+                  label: try values.decode(String.self, forKey: .label),
+                  source: try values.decode(AccountSource.self, forKey: .source),
+                  providerAccountID: try values.decodeIfPresent(String.self, forKey: .providerAccountID),
+                  providerEmail: try values.decodeIfPresent(String.self, forKey: .providerEmail),
+                  sourcePath: try values.decodeIfPresent(String.self, forKey: .sourcePath),
+                  customLabel: try values.decodeIfPresent(String.self, forKey: .customLabel))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(provider, forKey: .provider)
+        try container.encode(label, forKey: .label)
+        try container.encode(source, forKey: .source)
+        try container.encodeIfPresent(providerAccountID, forKey: .providerAccountID)
+        try container.encodeIfPresent(providerEmail, forKey: .providerEmail)
+        try container.encodeIfPresent(sourcePath, forKey: .sourcePath)
+        try container.encodeIfPresent(customLabel, forKey: .customLabel)
     }
 }
 
 public struct CodexCurrentLogin: Sendable, Equatable {
     public let email: String?
     public let home: URL
+}
+
+public struct LocalAccountDiscovery: Sendable, Equatable {
+    public let codexExecutableAvailable: Bool
+    public let codexCurrentLogin: CodexCurrentLogin?
+    public let codexDefaultAlreadyImported: Bool
+    public let antigravityDefaultDirectoryExists: Bool
+    public let antigravityDefaultAlreadyImported: Bool
+    public let antigravityDefaultPath: String
+
+    public init(codexExecutableAvailable: Bool, codexCurrentLogin: CodexCurrentLogin?,
+                codexDefaultAlreadyImported: Bool, antigravityDefaultDirectoryExists: Bool,
+                antigravityDefaultAlreadyImported: Bool, antigravityDefaultPath: String) {
+        self.codexExecutableAvailable = codexExecutableAvailable
+        self.codexCurrentLogin = codexCurrentLogin
+        self.codexDefaultAlreadyImported = codexDefaultAlreadyImported
+        self.antigravityDefaultDirectoryExists = antigravityDefaultDirectoryExists
+        self.antigravityDefaultAlreadyImported = antigravityDefaultAlreadyImported
+        self.antigravityDefaultPath = antigravityDefaultPath
+    }
 }
 
 public enum CodexSignInOutcome: Sendable, Equatable {
