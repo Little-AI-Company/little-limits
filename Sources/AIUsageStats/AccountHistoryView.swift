@@ -72,7 +72,7 @@ struct AccountHistoryView: View {
                 secondary: display.burnRateSecondary,
                 isDestructive: false)
             kpiItem(
-                title: "At this pace",
+                title: display.showsProjection ? "At this pace" : "Current window",
                 primary: display.pacePrimary,
                 secondary: display.paceSecondary,
                 isDestructive: display.paceIsDestructive)

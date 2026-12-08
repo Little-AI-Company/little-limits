@@ -411,6 +411,10 @@ enum HomeForecastModel {
         }
 
         let effectiveMode: HomeForecastMode = members.count <= 1 ? .byAccount : mode
+        let hasProjectionCurves = effectiveMode == .byAccount
+            ? accountSeries.contains { $0.projection.count >= 2 }
+            : (result.projection != nil)
+        let chartEnd = hasProjectionCurves ? end : now
         let hasChartData = effectiveMode == .byAccount
             ? !accountSeries.isEmpty
             : (!pooledRuns.isEmpty || result.projection != nil)
@@ -437,7 +441,7 @@ enum HomeForecastModel {
                 accountNames: accountNames,
                 now: now,
                 start: start,
-                end: end,
+                end: chartEnd,
                 capacityPercent: capacity,
                 accessibilityLabel: chartLabel(title: title, mode: effectiveMode, capacity: capacity, history: pooledRuns,
                                                projection: result.projection, range: range, now: now, calendar: calendar))

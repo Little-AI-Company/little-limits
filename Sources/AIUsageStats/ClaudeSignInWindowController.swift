@@ -43,6 +43,8 @@ final class ClaudeSignInWindowController: NSWindowController, NSWindowDelegate {
                               styleMask: [.titled], backing: .buffered, defer: false)
         let heading = existingProfileID == nil ? "Add Claude Account" : "Reconnect \(label)"
         window.title = heading
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.backgroundColor = BrandPalette.windowBackground
         window.isReleasedWhenClosed = false
         super.init(window: window)

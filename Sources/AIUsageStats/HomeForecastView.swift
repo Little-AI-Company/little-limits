@@ -186,11 +186,15 @@ private final class HomeForecastBlockView: NSView {
         metricsRow.alignment = .firstBaseline
         metricsRow.spacing = 20
         metricsRow.detachesHiddenViews = true
+        metricsRow.setHuggingPriority(.required, for: .horizontal)
+        metricsRow.setContentHuggingPriority(.required, for: .horizontal)
 
         legendRow.orientation = .horizontal
         legendRow.alignment = .centerY
         legendRow.spacing = 14
         legendRow.detachesHiddenViews = true
+        legendRow.setHuggingPriority(.required, for: .horizontal)
+        legendRow.setContentHuggingPriority(.required, for: .horizontal)
 
         notice.font = .systemFont(ofSize: 13)
         notice.textColor = BrandPalette.secondaryLabel
@@ -294,6 +298,7 @@ private final class HomeForecastBlockView: NSView {
         stack.orientation = .horizontal
         stack.alignment = .firstBaseline
         stack.spacing = 6
+        stack.setContentHuggingPriority(.required, for: .horizontal)
         stack.toolTip = toolTip
         return stack
     }
@@ -323,6 +328,7 @@ private final class HomeForecastBlockView: NSView {
             item.orientation = .horizontal
             item.alignment = .centerY
             item.spacing = 5
+            item.setContentHuggingPriority(.required, for: .horizontal)
             legendRow.addArrangedSubview(item)
         }
     }
@@ -343,8 +349,10 @@ private final class ForecastLegendSwatch: NSView {
     required init?(coder: NSCoder) { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        color.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 1.5, yRadius: 1.5).fill()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            color.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 1.5, yRadius: 1.5).fill()
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
