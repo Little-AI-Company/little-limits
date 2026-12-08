@@ -5,26 +5,81 @@ import UsageHistory
 enum HomeForecastRange: Int, CaseIterable {
     case nextDay
     case nextWeek
+    case thirtyDays
 
     var title: String {
         switch self {
+        case .nextDay: "24h"
+        case .nextWeek: "7d"
+        case .thirtyDays: "30d"
+        }
+    }
+
+    var longTitle: String {
+        switch self {
         case .nextDay: "Next 1 day"
         case .nextWeek: "Next 7 days"
+        case .thirtyDays: "Next 7 days"
+        }
+    }
+
+    var lookbackDuration: TimeInterval {
+        switch self {
+        case .nextDay: 86_400
+        case .nextWeek: 7 * 86_400
+        case .thirtyDays: 30 * 86_400
         }
     }
 
     var horizon: ForecastHorizon {
         switch self {
         case .nextDay: .oneDay
-        case .nextWeek: .sevenDays
+        case .nextWeek, .thirtyDays: .sevenDays
+        }
+    }
+
+    var plotStep: TimeInterval {
+        switch self {
+        case .nextDay: QuotaForecast.polledRefreshInterval
+        case .nextWeek: 1_800
+        case .thirtyDays: 7_200
+        }
+    }
+}
+
+enum HomeForecastMode: Int, CaseIterable {
+    case pooled
+    case byAccount
+
+    var title: String {
+        switch self {
+        case .pooled: "Pooled"
+        case .byAccount: "By Account"
         }
     }
 }
 
 struct HomeForecastChartModel: Equatable {
+    struct AccountSeries: Equatable, Identifiable {
+        var id: UUID
+        var name: String
+        var seriesIndex: Int
+        var history: [[QuotaHistoryPoint]]
+        var projection: [QuotaProjectionPoint]
+        var resets: [QuotaResetEvent]
+        var reachesZeroAt: Date?
+        var currentRemaining: Double?
+    }
+
     var provider: Provider
+    var mode: HomeForecastMode
     var history: [[QuotaHistoryPoint]]
     var projection: [QuotaProjectionPoint]
+    var resets: [QuotaResetEvent]
+    var reachesZeroAt: Date?
+    var currentRemaining: Double?
+    var accountSeries: [AccountSeries]
+    var accountNames: [UUID: String]
     var now: Date
     var start: Date
     var end: Date
@@ -34,6 +89,17 @@ struct HomeForecastChartModel: Equatable {
 
 struct HomeProviderForecast: Equatable {
     var provider: Provider
+    var updatedCaption: String
+    var updatedToolTip: String
+    var drain24hText: String
+    var drain24hDetail: String
+    var drain7dText: String?
+    var drainToolTip: String
+    var zeroText: String
+    var zeroDetail: String
+    var zeroIsAlert: Bool
+    var zeroToolTip: String
+    var summaryOneLiner: String?
     var lines: [HomeTotalLine]
     var chart: HomeForecastChartModel?
     var notice: String?
@@ -43,11 +109,21 @@ enum HomeForecastModel {
     static let historyStep: TimeInterval = QuotaForecast.polledRefreshInterval
 
     static func providers(overview: UsageOverview, readings: [QuotaReading], latestReadings: [QuotaReading] = [],
-                          range: HomeForecastRange, now: Date,
-                          calendar: Calendar) -> [HomeProviderForecast] {
-        overview.providers.filter { $0.accountCount > 0 }.map { provider in
-            forecast(provider, overview: overview, readings: readings, latestReadings: latestReadings, range: range,
-                     now: now, calendar: calendar)
+                          range: HomeForecastRange, mode: HomeForecastMode = .pooled,
+                          providerFilter: Provider? = nil, accountIDFilter: UUID? = nil,
+                          now: Date, calendar: Calendar) -> [HomeProviderForecast] {
+        let filteredProviders = overview.providers.filter { provider in
+            guard provider.accountCount > 0 else { return false }
+            if let providerFilter, provider.provider != providerFilter { return false }
+            if let accountIDFilter {
+                return overview.accounts.contains { $0.id == accountIDFilter && $0.profile.provider == provider.provider }
+            }
+            return true
+        }
+        return filteredProviders.map { provider in
+            forecast(provider, overview: overview, readings: readings, latestReadings: latestReadings,
+                     range: range, mode: accountIDFilter != nil ? .byAccount : mode,
+                     accountIDFilter: accountIDFilter, now: now, calendar: calendar)
         }
     }
 
@@ -110,6 +186,94 @@ enum HomeForecastModel {
         return runs
     }
 
+    static func adaptivePooledHistory(_ segments: [QuotaHistorySegment], accounts: [UUID], from start: Date,
+                                      to now: Date, step: TimeInterval = historyStep) -> [[QuotaHistoryPoint]] {
+        guard !accounts.isEmpty, now > start, step > 0 else { return [] }
+        let byAccount = Dictionary(grouping: segments, by: \.accountID)
+        let accountSegments = accounts.map { byAccount[$0] ?? [] }
+        guard accountSegments.contains(where: { !$0.isEmpty }) else { return [] }
+
+        let dates = sampleDates(from: start, to: now, step: step)
+        var runs: [[QuotaHistoryPoint]] = []
+        var run: [QuotaHistoryPoint] = []
+        var previousSignature: [Int?]?
+
+        for date in dates {
+            var total = 0.0
+            var activeCount = 0
+            var signature: [Int?] = []
+            signature.reserveCapacity(accountSegments.count)
+            for segmentsForAccount in accountSegments {
+                if let index = segmentsForAccount.firstIndex(where: { covers($0, date) }),
+                   let val = value(of: segmentsForAccount[index], at: date) {
+                    signature.append(index)
+                    total += val
+                    activeCount += 1
+                } else {
+                    signature.append(nil)
+                }
+            }
+            guard activeCount > 0 else {
+                if !run.isEmpty { runs.append(run) }
+                run = []
+                previousSignature = nil
+                continue
+            }
+            if let previousSignature, previousSignature != signature, !run.isEmpty {
+                runs.append(run)
+                run = []
+            }
+            run.append(QuotaHistoryPoint(date: date, remainingPercent: total))
+            previousSignature = signature
+        }
+        if !run.isEmpty { runs.append(run) }
+        return runs
+    }
+
+    static func accountHistory(_ segments: [QuotaHistorySegment], accountID: UUID, from start: Date,
+                               to now: Date, step: TimeInterval = historyStep) -> [[QuotaHistoryPoint]] {
+        guard now > start, step > 0 else { return [] }
+        let ownSegments = segments.filter { $0.accountID == accountID }
+        guard !ownSegments.isEmpty else { return [] }
+        var runs: [[QuotaHistoryPoint]] = []
+
+        for segment in ownSegments {
+            guard let segFirst = segment.points.first?.date, let segLast = segment.points.last?.date else { continue }
+            let clippedStart = max(start, segFirst)
+            let clippedEnd = min(now, segLast)
+            guard clippedEnd >= clippedStart else { continue }
+
+            var run: [QuotaHistoryPoint] = []
+            let dates = sampleDates(from: clippedStart, to: clippedEnd, step: step)
+            for date in dates {
+                if let remaining = value(of: segment, at: date) {
+                    run.append(QuotaHistoryPoint(date: date, remainingPercent: remaining))
+                }
+            }
+            if !run.isEmpty { runs.append(run) }
+        }
+        return runs
+    }
+
+    private static func sampleDates(from start: Date, to end: Date, step: TimeInterval) -> [Date] {
+        guard end >= start else { return [] }
+        let span = end.timeIntervalSince(start)
+        if span <= 0 { return [end] }
+        let count = Int(span / step)
+        var dates: [Date] = []
+        dates.reserveCapacity(count + 2)
+        let firstGrid = end.addingTimeInterval(-Double(count) * step)
+        if firstGrid.timeIntervalSince(start) > 1 {
+            dates.append(start)
+        }
+        for offset in stride(from: count, through: 0, by: -1) {
+            let date = end.addingTimeInterval(-Double(offset) * step)
+            if let last = dates.last, abs(date.timeIntervalSince(last)) < 0.5 { continue }
+            dates.append(date)
+        }
+        return dates
+    }
+
     private static func covers(_ segment: QuotaHistorySegment, _ date: Date) -> Bool {
         guard let first = segment.points.first, let last = segment.points.last else { return false }
         return first.date <= date && date <= last.date
@@ -134,50 +298,167 @@ enum HomeForecastModel {
     }
 
     private static func forecast(_ provider: ProviderQuotaOverview, overview: UsageOverview, readings: [QuotaReading],
-                                 latestReadings: [QuotaReading], range: HomeForecastRange, now: Date, calendar: Calendar) -> HomeProviderForecast {
-        let members = overview.accounts.filter { $0.profile.provider == provider.provider }
+                                 latestReadings: [QuotaReading], range: HomeForecastRange, mode: HomeForecastMode,
+                                 accountIDFilter: UUID?, now: Date, calendar: Calendar) -> HomeProviderForecast {
+        let allMembers = overview.accounts.filter { $0.profile.provider == provider.provider }
+        let members = accountIDFilter.map { id in allMembers.filter { $0.id == id } } ?? allMembers
         let memberIDs = Set(members.map(\.id))
-        let own = readings.filter { $0.provider == historyProvider(provider.provider) && memberIDs.contains($0.accountID) }
-        let ownLatest = latestReadings.filter {
-            $0.provider == historyProvider(provider.provider) && memberIDs.contains($0.accountID)
-        }
+        let historyProv = historyProvider(provider.provider)
+        let own = readings.filter { $0.provider == historyProv && memberIDs.contains($0.accountID) }
+        let ownLatest = latestReadings.filter { $0.provider == historyProv && memberIDs.contains($0.accountID) }
         guard !own.isEmpty || !ownLatest.isEmpty else {
-            return HomeProviderForecast(provider: provider.provider, lines: [], chart: nil,
-                                        notice: "\(provider.provider.title): \(noHistoryText)")
+            return HomeProviderForecast(
+                provider: provider.provider,
+                updatedCaption: "",
+                updatedToolTip: "",
+                drain24hText: "Unknown",
+                drain24hDetail: "",
+                drain7dText: nil,
+                drainToolTip: "",
+                zeroText: "Unknown",
+                zeroDetail: "",
+                zeroIsAlert: false,
+                zeroToolTip: "",
+                summaryOneLiner: nil,
+                lines: [],
+                chart: nil,
+                notice: "\(provider.provider.title): \(noHistoryText)")
         }
+
         let weekly = generalWeeklyReadings(own, accounts: members)
-        let counted = provider.weekly.countedAccountIDs.compactMap { id -> CountedQuota? in
+        let countedIDs = provider.weekly.countedAccountIDs.filter { memberIDs.contains($0) }
+        let counted = countedIDs.compactMap { id -> CountedQuota? in
             guard let window = members.first(where: { $0.id == id })?.snapshot?.windows
                 .first(where: { $0.isActive != false && $0.role == .weekly }),
                   let used = window.utilizationPercent else { return nil }
             return CountedQuota(accountID: id, remainingPercent: 100 - used, resetsAt: window.resetsAt)
         }
-        let result = QuotaForecast.forecast(QuotaForecastInput(provider: historyProvider(provider.provider), history: weekly,
+
+        let result = QuotaForecast.forecast(QuotaForecastInput(provider: historyProv, history: weekly,
                                                                counted: counted, now: now, horizon: range.horizon))
+        let drain7d = QuotaForecast.drainRate(provider: historyProv, history: weekly, counted: counted,
+                                              now: now, lookbackHours: 168)
         let title = provider.provider.title
-        var lines = [usageRateLine(result.drain, title: title, hasCounted: !counted.isEmpty, now: now),
-                     zeroLine(result.projection, title: title, range: range, now: now, calendar: calendar)]
-        let latest = Dictionary(grouping: own + ownLatest, by: \.accountID).mapValues { readings in
-            readings.max { $0.observedAt < $1.observedAt }
+        let rateLine = usageRateLine(result.drain, title: title, hasCounted: !counted.isEmpty, now: now)
+        let reachesZeroLine = zeroLine(result.projection, title: title, range: range, now: now, calendar: calendar)
+        let latest = Dictionary(grouping: own + ownLatest, by: \.accountID).mapValues { group in
+            group.max { $0.observedAt < $1.observedAt }
         }
-        lines.append(updatedLine(members.map { ($0, latest[$0.id] ?? nil) }, now: now, calendar: calendar))
+        let updated = updatedLine(members.map { ($0, latest[$0.id] ?? nil) }, now: now, calendar: calendar)
+        var lines = [rateLine, reachesZeroLine, updated]
         lines[0].provider = provider.provider
 
-        let start = now.addingTimeInterval(-range.horizon.duration)
-        let segments = QuotaForecast.historySegments(readings: weekly, now: now)
-        let history = pooledHistory(segments, accounts: counted.map(\.accountID), from: start, to: now)
-        var chart: HomeForecastChartModel?
-        if !history.isEmpty || result.projection != nil {
-            let capacity = Double(counted.count) * 100
-            chart = HomeForecastChartModel(provider: provider.provider, history: history,
-                                           projection: result.projection?.points ?? [], now: now, start: start,
-                                           end: now.addingTimeInterval(range.horizon.duration),
-                                           capacityPercent: capacity,
-                                           accessibilityLabel: chartLabel(title: title, capacity: capacity, history: history,
-                                                                          projection: result.projection, range: range,
-                                                                          now: now, calendar: calendar))
+        let updatedCaption = updated.value == "No recorded reading" ? "No recorded reading" : "Updated \(updated.value)"
+        let drain7dText = drain7d.map { "\(HomeInterfaceFormatting.percentText($0.percentPerHour)) per hour" }
+
+        let zeroSummaryText: String
+        let zeroIsAlert = result.projection?.reachesZeroAt != nil
+        if let projection = result.projection {
+            if let zeroDate = projection.reachesZeroAt {
+                zeroSummaryText = "Reaches 0% \(HomeInterfaceFormatting.leadingSchedule(zeroDate, now: now, calendar: calendar))"
+            } else {
+                zeroSummaryText = "Stays above 0%"
+            }
+        } else {
+            zeroSummaryText = "Unknown"
         }
-        return HomeProviderForecast(provider: provider.provider, lines: lines, chart: chart, notice: nil)
+
+        let summaryOneLiner: String?
+        if let drain = result.drain {
+            let rate = "About \(HomeInterfaceFormatting.percentText(drain.percentPerHour)) per hour"
+            if let projection = result.projection {
+                if let zeroDate = projection.reachesZeroAt {
+                    summaryOneLiner = "\(rate) · reaches 0% \(HomeInterfaceFormatting.leadingSchedule(zeroDate, now: now, calendar: calendar))"
+                } else {
+                    summaryOneLiner = "\(rate) · stays above 0%"
+                }
+            } else {
+                summaryOneLiner = rate
+            }
+        } else {
+            summaryOneLiner = nil
+        }
+
+        let start = now.addingTimeInterval(-range.lookbackDuration)
+        let end = now.addingTimeInterval(range.horizon.duration)
+        let segments = QuotaForecast.historySegments(readings: weekly, now: now)
+        let historyAccountIDs = counted.isEmpty ? members.map(\.id) : counted.map(\.accountID)
+        let pooledRuns = adaptivePooledHistory(segments, accounts: historyAccountIDs, from: start, to: now, step: range.plotStep)
+        let accountNames = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0.shortIdentity) })
+
+        let countedByID = Dictionary(uniqueKeysWithValues: counted.map { ($0.accountID, $0) })
+        let accountSeries: [HomeForecastChartModel.AccountSeries] = members.enumerated().compactMap { index, account in
+            let ownHistory = accountHistory(segments, accountID: account.id, from: start, to: now, step: range.plotStep)
+            let singleCounted = countedByID[account.id]
+            let accountDrain = singleCounted.flatMap {
+                QuotaForecast.drainRate(provider: historyProv, history: weekly, counted: [$0], now: now, lookbackHours: 24)
+            }
+            let accountProjection = singleCounted.flatMap { single in
+                accountDrain.map { drain in
+                    QuotaForecast.project(counted: [single], percentPerHour: drain.percentPerHour, now: now, horizon: range.horizon)
+                }
+            }
+            if ownHistory.isEmpty && accountProjection == nil { return nil }
+            return HomeForecastChartModel.AccountSeries(
+                id: account.id,
+                name: account.shortIdentity,
+                seriesIndex: index,
+                history: ownHistory,
+                projection: accountProjection?.points ?? [],
+                resets: accountProjection?.resets ?? [],
+                reachesZeroAt: accountProjection?.reachesZeroAt,
+                currentRemaining: singleCounted?.remainingPercent ?? ownHistory.last?.last?.remainingPercent)
+        }
+
+        let effectiveMode: HomeForecastMode = members.count <= 1 ? .byAccount : mode
+        let hasChartData = effectiveMode == .byAccount
+            ? !accountSeries.isEmpty
+            : (!pooledRuns.isEmpty || result.projection != nil)
+
+        var chart: HomeForecastChartModel?
+        if hasChartData {
+            let capacity = effectiveMode == .byAccount ? 100.0 : Double(max(1, counted.count)) * 100
+            let currentRemaining: Double?
+            if effectiveMode == .byAccount {
+                currentRemaining = accountSeries.first?.currentRemaining
+            } else {
+                currentRemaining = result.projection?.points.first?.remainingPercent
+                    ?? (counted.isEmpty ? pooledRuns.last?.last?.remainingPercent : counted.reduce(0) { $0 + $1.remainingPercent })
+            }
+            chart = HomeForecastChartModel(
+                provider: provider.provider,
+                mode: effectiveMode,
+                history: pooledRuns,
+                projection: result.projection?.points ?? [],
+                resets: result.projection?.resets ?? [],
+                reachesZeroAt: result.projection?.reachesZeroAt,
+                currentRemaining: currentRemaining,
+                accountSeries: accountSeries,
+                accountNames: accountNames,
+                now: now,
+                start: start,
+                end: end,
+                capacityPercent: capacity,
+                accessibilityLabel: chartLabel(title: title, mode: effectiveMode, capacity: capacity, history: pooledRuns,
+                                               projection: result.projection, range: range, now: now, calendar: calendar))
+        }
+
+        return HomeProviderForecast(
+            provider: provider.provider,
+            updatedCaption: updatedCaption,
+            updatedToolTip: updated.toolTip,
+            drain24hText: rateLine.value,
+            drain24hDetail: rateLine.detail,
+            drain7dText: drain7dText,
+            drainToolTip: rateLine.toolTip,
+            zeroText: zeroSummaryText,
+            zeroDetail: reachesZeroLine.detail,
+            zeroIsAlert: zeroIsAlert,
+            zeroToolTip: reachesZeroLine.toolTip,
+            summaryOneLiner: summaryOneLiner,
+            lines: lines,
+            chart: chart,
+            notice: nil)
     }
 
     static let noHistoryText = "No quota history yet. The forecast appears after the app records readings over time."
@@ -208,9 +489,9 @@ enum HomeForecastModel {
                                  toolTip: "Needs a known usage rate and at least one current weekly reading.")
         }
         guard let date = projection.reachesZeroAt else {
-            let value = "Not in the \(range.title.lowercased())"
+            let value = "Not in the \(range.longTitle.lowercased())"
             return HomeTotalLine(label: label, value: value, detail: "",
-                                 accessibilityLabel: "\(title) weekly total does not reach 0 percent in the \(range.title.lowercased())",
+                                 accessibilityLabel: "\(title) weekly total does not reach 0 percent in the \(range.longTitle.lowercased())",
                                  toolTip: "At the current usage rate, with each counted account's reset, the weekly total stays above 0%.")
         }
         let value = HomeInterfaceFormatting.leadingSchedule(date, now: now, calendar: calendar)
@@ -251,10 +532,11 @@ enum HomeForecastModel {
                              accessibilityLabel: spoken.joined(separator: ", "), toolTip: help.joined(separator: " "))
     }
 
-    private static func chartLabel(title: String, capacity: Double, history: [[QuotaHistoryPoint]],
+    private static func chartLabel(title: String, mode: HomeForecastMode, capacity: Double, history: [[QuotaHistoryPoint]],
                                    projection: QuotaProjection?, range: HomeForecastRange, now: Date,
                                    calendar: Calendar) -> String {
-        var parts = ["\(title) pooled weekly quota remaining, 0 to \(Int(capacity)) percent"]
+        let modeText = mode == .byAccount ? "per-account" : "pooled"
+        var parts = ["\(title) \(modeText) weekly quota remaining, 0 to \(Int(capacity)) percent"]
         if let first = history.first?.first {
             parts.append("history from \(HomeInterfaceFormatting.scheduleText(first.date, now: now, calendar: calendar))"
                 + (history.count > 1 ? " with \(history.count - 1) gap\(history.count == 2 ? "" : "s")" : ""))
@@ -263,7 +545,7 @@ enum HomeForecastModel {
         }
         if let projection, let start = projection.points.first, let end = projection.points.last {
             parts.append("\(RemainingPercentText.format(start.remainingPercent)) now, "
-                + "projected \(RemainingPercentText.format(end.remainingPercent)) at the end of the \(range.title.lowercased())")
+                + "projected \(RemainingPercentText.format(end.remainingPercent)) at the end of the \(range.longTitle.lowercased())")
         }
         return parts.joined(separator: "; ")
     }

@@ -87,8 +87,13 @@ final class UsageEventDetailsViewController: NSViewController {
         heading.setAccessibilityLabel(content.heading)
         stack.addArrangedSubview(heading)
         for row in content.rows {
-            stack.addArrangedSubview(rowView(row))
+            let view = rowView(row)
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+        let divider = InterfaceControls.separator()
+        stack.addArrangedSubview(divider)
+        divider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         let updated = NSTextField(wrappingLabelWithString: content.updated)
         updated.font = .systemFont(ofSize: 12)
         updated.textColor = BrandPalette.secondaryLabel
@@ -110,24 +115,36 @@ final class UsageEventDetailsViewController: NSViewController {
         let group = NSStackView()
         group.orientation = .vertical
         group.alignment = .leading
-        group.spacing = 1
+        group.spacing = 3
+        group.translatesAutoresizingMaskIntoConstraints = false
         let label = NSTextField(wrappingLabelWithString: row.label)
-        label.font = .systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = BrandPalette.label
+        label.font = .systemFont(ofSize: 12, weight: .regular)
+        label.textColor = BrandPalette.secondaryLabel
         label.preferredMaxLayoutWidth = 328
         let value = NSTextField(wrappingLabelWithString: row.value)
-        value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        value.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
         value.textColor = BrandPalette.label
         value.preferredMaxLayoutWidth = 310
         group.addArrangedSubview(label)
-        if let symbol = HomeText.stateSymbol(row.tone) {
+        if let symbol = HomeText.stateSymbol(row.tone, size: 12) {
             let line = NSStackView(views: [symbol, value])
             line.orientation = .horizontal
-            line.alignment = .firstBaseline
-            line.spacing = 3
+            line.alignment = .centerY
+            line.spacing = 4
             group.addArrangedSubview(line)
         } else {
             group.addArrangedSubview(value)
+        }
+        if let fraction = row.remainingFraction {
+            let bar = QuotaBarView()
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            bar.update(
+                fraction: fraction,
+                fillColor: BrandPalette.quotaFillColor(for: row.tone, isStale: row.isStale),
+                paceFraction: row.paceFraction,
+                barHeight: 4)
+            group.addArrangedSubview(bar)
+            bar.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
         }
         if let detail = row.detail {
             let detailField = NSTextField(wrappingLabelWithString: detail)

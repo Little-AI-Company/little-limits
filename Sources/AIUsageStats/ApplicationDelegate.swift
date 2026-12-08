@@ -118,7 +118,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if accounts?.window?.isVisible == true { accounts?.render() }
         if isMenuTracking {
             for item in statusMenu.items where item.action == #selector(reconnectAccountFromMenu(_:))
-                || item.action == #selector(refreshAccountFromMenu(_:)) {
+                || item.action == #selector(refreshAccountFromMenu(_:))
+                || item.action == #selector(allowKeychainAccessFromMenu(_:)) {
                 item.isEnabled = validateMenuItem(item)
             }
             for item in statusMenu.items where item.action == #selector(refreshAllAccounts(_:)) {
@@ -330,7 +331,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             accounts = AccountsWindowController(model: model, morningDigest: morningDigest, quotaAlerts: quotaAlerts)
             accounts?.onConsoleConnection = { [weak self] id in self?.showClaudePlatform(id) }
             accounts?.onConsoleDisconnection = { [weak self] id in self?.platformController(id)?.disconnectConnection() }
-            accounts?.onClaudeConnection = { [weak self] id, label in self?.showClaudeSignIn(id: id, label: label) }
+            accounts?.onClaudeConnection = { [weak self] id, label, customLabel in
+                self?.showClaudeSignIn(id: id, label: label, customLabel: customLabel)
+            }
             accounts?.isAccountLoadComplete = { [weak self] in self?.accountsLoaded == true }
             accounts?.onRetryAccountLoad = { [weak self] in self?.reloadAccounts(nil) }
             if let window = accounts?.window {
@@ -435,6 +438,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         guard validateMenuItem(sender), let id = sender.representedObject as? UUID else { return }
         model.refreshAccount(id)
     }
+    @objc private func allowKeychainAccessFromMenu(_ sender: NSMenuItem) {
+        guard validateMenuItem(sender), let id = sender.representedObject as? UUID else { return }
+        model.allowKeychainAccess(id)
+    }
     @objc private func quitApplication(_ sender: Any?) { NSApp.terminate(sender) }
 
     @objc private func addClaudeAccount(_ sender: Any?) { addAccount(.claude) }
@@ -471,7 +478,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             return accountsLoaded
         case #selector(reconnectAccountFromMenu(_:)):
             return canReconnectFromMenu
-        case #selector(refreshAccountFromMenu(_:)):
+        case #selector(refreshAccountFromMenu(_:)), #selector(allowKeychainAccessFromMenu(_:)):
             return accountsLoaded && !model.isDemo && !model.isRefreshing && !model.isChangingAccounts
         default:
             return true
@@ -509,8 +516,11 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                                            homeAction: #selector(showAccounts(_:)),
                                            openAction: #selector(openAccountFromMenu(_:)),
                                            reconnectAction: #selector(reconnectAccountFromMenu(_:)),
-                                           refreshAction: #selector(refreshAccountFromMenu(_:))) {
-            if item.action == #selector(reconnectAccountFromMenu(_:)) || item.action == #selector(refreshAccountFromMenu(_:)) {
+                                           refreshAction: #selector(refreshAccountFromMenu(_:)),
+                                           allowKeychainAction: #selector(allowKeychainAccessFromMenu(_:))) {
+            if item.action == #selector(reconnectAccountFromMenu(_:))
+                || item.action == #selector(refreshAccountFromMenu(_:))
+                || item.action == #selector(allowKeychainAccessFromMenu(_:)) {
                 item.isEnabled = validateMenuItem(item)
             }
             statusMenu.addItem(item)
@@ -564,7 +574,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         revealAccountsWindow(nil)
         accounts?.showPlatform(controller, accountID: id)
     }
-    private func showClaudeSignIn(id: UUID?, label: String) {
+    private func showClaudeSignIn(id: UUID?, label: String, customLabel: String? = nil) {
         revealAccountsWindow(nil)
         guard let parent = accounts?.window else { return }
         if let controller = claudeSignIn, controller.window?.sheetParent != nil {
@@ -573,7 +583,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         guard parent.attachedSheet == nil else { return }
         if let id { platformControllers.removeValue(forKey: id)?.retire() }
-        let controller = ClaudeSignInWindowController(model: model, existingProfileID: id, label: label)
+        let existingClaudeCount = model.profiles.filter { $0.provider == .claude }.count
+        let controller = ClaudeSignInWindowController(model: model, existingProfileID: id, label: label,
+                                                      customLabel: customLabel, existingClaudeCount: existingClaudeCount)
         claudeSignIn = controller
         controller.onConnected = { [weak self] id in self?.accounts?.showAccount(id: id) }
         controller.presentSheet(in: parent)
@@ -644,6 +656,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         refreshAccount.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(refreshAccount)
         fileMenu.addItem(nilTargetItem("Open Billing", #selector(WindowCommandHandling.openSelectedAccountBilling(_:)), ""))
+        fileMenu.addItem(nilTargetItem("Rename Account…", #selector(WindowCommandHandling.renameSelectedAccount(_:)), ""))
         for (title, action, key) in [("Move Up", #selector(WindowCommandHandling.moveSelectedAccountUp(_:)), NSUpArrowFunctionKey),
                                      ("Move Down", #selector(WindowCommandHandling.moveSelectedAccountDown(_:)), NSDownArrowFunctionKey)] {
             let item = nilTargetItem(title, action, String(UnicodeScalar(key)!))
@@ -657,6 +670,11 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.addItem(file)
         let edit = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redo)
+        editMenu.addItem(.separator())
         for (title, action, key) in [("Cut", #selector(NSText.cut(_:)), "x"),
                                      ("Copy", #selector(NSText.copy(_:)), "c"),
                                      ("Paste", #selector(NSText.paste(_:)), "v"),
@@ -680,8 +698,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         viewMenu.addItem(.separator())
         let sortAccounts = NSMenuItem(title: "Sort Accounts", action: nil, keyEquivalent: "")
         let sortMenu = NSMenu(title: "Sort Accounts")
-        for (index, title) in ["Saved Order", "Most Remaining", "Soonest Usable"].enumerated() {
-            let item = nilTargetItem(title, #selector(WindowCommandHandling.chooseAccountSortOrder(_:)), "")
+        for (index, order) in AccountSortOrder.allCases.enumerated() {
+            let item = nilTargetItem(order.title, #selector(WindowCommandHandling.chooseAccountSortOrder(_:)), "")
             item.tag = index
             sortMenu.addItem(item)
         }

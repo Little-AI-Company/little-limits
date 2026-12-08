@@ -16,9 +16,28 @@ enum InterfaceFormatting {
     }
 
     static func accountNames(_ profiles: [AccountProfile]) -> [UUID: String] {
-        Dictionary(uniqueKeysWithValues: UsageOverview(profiles: profiles, snapshots: [:]).accounts.map {
-            ($0.id, "\($0.profile.provider.title) \($0.shortIdentity)")
+        Dictionary(uniqueKeysWithValues: UsageOverview(profiles: profiles, snapshots: [:]).accounts.map { account in
+            let providerTitle = account.profile.provider.title
+            let short = account.shortIdentity
+            let hasCustom = account.profile.customLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            let alreadyPrefixed = hasCustom && (
+                short.caseInsensitiveCompare(providerTitle) == .orderedSame
+                    || short.lowercased().hasPrefix(providerTitle.lowercased() + " ")
+            )
+            return (account.id, alreadyPrefixed ? short : "\(providerTitle) \(short)")
         })
+    }
+
+    static func accountSourceLabel(_ source: AccountSource) -> String {
+        switch source {
+        case .claudeOAuth: "Claude sign-in"
+        case .claudeCLI: "Claude Code capture"
+        case .codexCLI: "Codex CLI"
+        case .codexDefaultLogin: "Codex Mac login"
+        case .antigravityCLI: "Antigravity CLI"
+        case .manual: "Manual"
+        case .demo: "Demo"
+        }
     }
 
     static func usageTitle(_ window: UsageWindow) -> String { usageTitle(window.title) }

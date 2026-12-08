@@ -21,6 +21,7 @@ protocol WindowToolbarContributor: AnyObject {
     @objc optional func reconnectSelectedAccount(_ sender: Any?)
     @objc optional func refreshSelectedAccount(_ sender: Any?)
     @objc optional func openSelectedAccountBilling(_ sender: Any?)
+    @objc optional func renameSelectedAccount(_ sender: Any?)
     @objc optional func removeSelectedAccount(_ sender: Any?)
     @objc optional func moveSelectedAccountUp(_ sender: Any?)
     @objc optional func moveSelectedAccountDown(_ sender: Any?)

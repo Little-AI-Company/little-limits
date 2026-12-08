@@ -37,48 +37,92 @@ final class AccountSidebarCellView: NSTableCellView {
         let quotaText: String
         let indicator: Indicator
         let description: String
+        let remainingFraction: Double?
+        let barColor: NSColor?
+        let showsMenuBarPin: Bool
+
+        init(identity: String, provider: Provider, quotaText: String, indicator: Indicator, description: String,
+             remainingFraction: Double? = nil, barColor: NSColor? = nil, showsMenuBarPin: Bool = false) {
+            self.identity = identity
+            self.provider = provider
+            self.quotaText = quotaText
+            self.indicator = indicator
+            self.description = description
+            self.remainingFraction = remainingFraction
+            self.barColor = barColor
+            self.showsMenuBarPin = showsMenuBarPin
+        }
     }
 
     private static let quotaFontReduction: CGFloat = 2
-    static let lineSpacing: CGFloat = 1
+    static let lineSpacing: CGFloat = 2
+    static let barExtraHeight: CGFloat = 8
 
     private let icon = NSImageView()
     private let identity = NSTextField(labelWithString: "")
+    private let menuBarPin = NSImageView()
     private let quota = NSTextField(labelWithString: "")
     private let indicator = NSImageView()
+    private let quotaBar = QuotaBarView()
     private var displayed: Display?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         icon.imageScaling = .scaleProportionallyDown
         icon.contentTintColor = BrandPalette.label
+
         identity.textColor = BrandPalette.label
         identity.lineBreakMode = .byTruncatingTail
-        identity.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        identity.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        menuBarPin.image = NSImage(systemSymbolName: "menubar.rectangle", accessibilityDescription: "Shown in menu bar")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .regular))
+        menuBarPin.imageScaling = .scaleProportionallyDown
+        menuBarPin.contentTintColor = BrandPalette.secondaryLabel
+        menuBarPin.setContentHuggingPriority(.required, for: .horizontal)
+        menuBarPin.setContentCompressionResistancePriority(.required, for: .horizontal)
+        menuBarPin.setAccessibilityLabel("Shown in menu bar")
+        menuBarPin.isHidden = true
+
         quota.font = Self.quotaFont(identitySize: NSFont.systemFontSize)
         quota.textColor = BrandPalette.secondaryLabel
         quota.lineBreakMode = .byTruncatingTail
         quota.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         indicator.imageScaling = .scaleProportionallyDown
         indicator.symbolConfiguration = NSImage.SymbolConfiguration(scale: .small)
         indicator.setContentHuggingPriority(.required, for: .horizontal)
         indicator.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [icon, identity, quota, indicator] { view.setAccessibilityElement(false) }
+
+        quotaBar.isHidden = true
+
+        for view in [icon, identity, menuBarPin, quota, indicator, quotaBar] { view.setAccessibilityElement(false) }
         imageView = icon
         textField = identity
+
+        let titleLine = NSStackView(views: [identity, menuBarPin])
+        titleLine.orientation = .horizontal
+        titleLine.alignment = .centerY
+        titleLine.spacing = 4
+        titleLine.detachesHiddenViews = true
+
         let quotaLine = NSStackView(views: [indicator, quota])
         quotaLine.orientation = .horizontal
         quotaLine.alignment = .centerY
         quotaLine.spacing = 3
         quotaLine.detachesHiddenViews = true
-        let lines = NSStackView(views: [identity, quotaLine])
+
+        let lines = NSStackView(views: [titleLine, quotaLine, quotaBar])
         lines.orientation = .vertical
         lines.alignment = .leading
         lines.spacing = Self.lineSpacing
+        lines.setCustomSpacing(3, after: quotaLine)
+        lines.detachesHiddenViews = true
         lines.translatesAutoresizingMaskIntoConstraints = false
         icon.translatesAutoresizingMaskIntoConstraints = false
         addSubview(icon)
         addSubview(lines)
+
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             icon.centerYAnchor.constraint(equalTo: identity.centerYAnchor),
@@ -86,7 +130,10 @@ final class AccountSidebarCellView: NSTableCellView {
             icon.heightAnchor.constraint(equalToConstant: 16),
             lines.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
             lines.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            lines.centerYAnchor.constraint(equalTo: centerYAnchor)
+            lines.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleLine.widthAnchor.constraint(equalTo: lines.widthAnchor),
+            quotaBar.widthAnchor.constraint(equalTo: lines.widthAnchor),
+            quotaBar.heightAnchor.constraint(equalToConstant: 5)
         ])
     }
 
@@ -97,6 +144,7 @@ final class AccountSidebarCellView: NSTableCellView {
         displayed = display
         icon.image = ProviderIcons.images[display.provider]
         identity.stringValue = display.identity
+        menuBarPin.isHidden = !display.showsMenuBarPin
         quota.stringValue = display.quotaText
         if let symbol = display.indicator.symbol {
             indicator.image = NSImage(systemSymbolName: symbol.name, accessibilityDescription: nil)
@@ -104,6 +152,12 @@ final class AccountSidebarCellView: NSTableCellView {
         } else {
             indicator.image = nil
             indicator.isHidden = true
+        }
+        if let fraction = display.remainingFraction {
+            quotaBar.update(fraction: fraction, fillColor: display.barColor ?? BrandPalette.accentFill, barHeight: 3)
+            quotaBar.isHidden = false
+        } else {
+            quotaBar.isHidden = true
         }
         updateIndicatorTint()
         toolTip = display.description
@@ -124,6 +178,28 @@ final class AccountSidebarCellView: NSTableCellView {
     static func quotaFont(identitySize: CGFloat) -> NSFont {
         .monospacedDigitSystemFont(ofSize: max(10, identitySize - quotaFontReduction), weight: .regular)
     }
+}
+
+@MainActor
+final class SidebarSectionHeaderCellView: NSTableCellView {
+    init(title: String) {
+        super.init(frame: .zero)
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = BrandPalette.secondaryLabel
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        textField = label
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
+        ])
+        setAccessibilityLabel(title)
+    }
+
+    required init?(coder: NSCoder) { nil }
 }
 
 @MainActor
@@ -166,11 +242,67 @@ final class SidebarRowView: NSTableRowView {
     static let selectionCornerRadius: CGFloat = 8
     static let selectionInset: CGFloat = 10
 
+    var isHoverable = true {
+        didSet {
+            if !isHoverable, isHovered {
+                isHovered = false
+                needsDisplay = true
+            }
+        }
+    }
+
+    private var isHovered = false
+    private var hoverTrackingArea: NSTrackingArea?
+
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isHovered = false
+        isHoverable = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(rect: bounds,
+                                  options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self,
+                                  userInfo: nil)
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        guard isHoverable else { return }
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        guard isHovered else { return }
+        isHovered = false
+        needsDisplay = true
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard isHoverable, isHovered, !isSelected else { return }
+        BrandPalette.fill.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: Self.selectionInset, dy: 0),
+                     xRadius: Self.selectionCornerRadius,
+                     yRadius: Self.selectionCornerRadius).fill()
+    }
 
     override func drawSelection(in dirtyRect: NSRect) {
         BrandPalette.selectedContentBackground.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: Self.selectionInset, dy: 0), xRadius: Self.selectionCornerRadius, yRadius: Self.selectionCornerRadius).fill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: Self.selectionInset, dy: 0),
+                     xRadius: Self.selectionCornerRadius,
+                     yRadius: Self.selectionCornerRadius).fill()
     }
 }
 

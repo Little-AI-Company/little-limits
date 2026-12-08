@@ -8,7 +8,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     private static let accountPasteboardType = NSPasteboard.PasteboardType("com.parkerrex.ai-usage-stats.account-id")
     private static let homeRow = 0
     private static let modelsRow = 1
-    private static let accountRowOffset = 2
+    private static let accountsHeaderRow = 2
     private static let windowMinimumSize = NSSize(width: 1020, height: 640)
     private static let windowMaximumSize = NSSize(width: 1680, height: 1040)
     private static let windowDefaultSize = NSSize(width: 1280, height: 780)
@@ -22,9 +22,13 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     private var platform: ClaudePlatformViewController?
     private let splitController = PageCommandSplitViewController()
     private let pageContainer = BrandBackgroundView(color: BrandPalette.contentBackground)
+    private let sidebarBackgroundView = BrandBackgroundView(color: nil)
     private let table = AccountSidebarTableView()
     private let addAccountButton = NSButton(title: "", target: nil, action: nil)
     private let removeAccountButton = NSButton(title: "", target: nil, action: nil)
+    private let settingsButton = NSButton(title: "", target: nil, action: nil)
+    private let accountsUndoManager = UndoManager()
+    private weak var activeAddAccountSheet: AddAccountSheetController?
     private var section = Section.home
     private var selectedID: UUID?
     private var displayedProfiles: [AccountProfile] = []
@@ -33,11 +37,15 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     private var toolbarPageIdentifiers: [NSToolbarItem.Identifier] = []
     private var opensModelsOnFirstShow = CommandLine.arguments.contains("--show-models")
     private weak var toolbarContributor: (any WindowToolbarContributor)?
-    var onClaudeConnection: ((UUID?, String) -> Void)?
+    var onClaudeConnection: ((UUID?, String, String?) -> Void)?
     var onConsoleConnection: ((UUID) -> Void)?
     var onConsoleDisconnection: ((UUID) -> Void)?
     var isAccountLoadComplete: () -> Bool = { false }
     var onRetryAccountLoad: (() -> Void)?
+
+    private var hasAccountsSectionHeader: Bool { !displayedProfiles.isEmpty }
+    private var firstAccountRow: Int { hasAccountsSectionHeader ? 3 : 2 }
+    private var totalSidebarRows: Int { firstAccountRow + displayedProfiles.count }
 
     init(model: ApplicationModel, morningDigest: MorningDigest, quotaAlerts: QuotaAlerts) {
         self.model = model
@@ -66,15 +74,30 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         home.onRetryAccountLoad = { [weak self] in self?.onRetryAccountLoad?() }
         home.onAddAccount = { [weak self] provider in self?.connect(provider) }
         home.isAccountLoadComplete = { [weak self] in self?.isAccountLoadComplete() ?? false }
+        home.onAllowKeychain = { [weak self] id in self?.model.allowKeychainAccess(id) }
+        home.onQuickConnectCodexCurrentLogin = { [weak self] in self?.model.importCodexUsingCurrentLogin() }
+        home.onToggleMenuBar = { [weak self] id in self?.toggleMenuBar(for: id) }
+        home.onRenameAccount = { [weak self] id in self?.renameAccount(id: id) }
+
         detail.onReconnect = { [weak self] id in self?.reconnectAccount(id: id) }
         detail.onConsoleConnection = { [weak self] id in self?.onConsoleConnection?(id) }
         detail.onConsoleDisconnection = { [weak self] id in self?.onConsoleDisconnection?(id) }
         detail.onRetryAccountLoad = { [weak self] in self?.onRetryAccountLoad?() }
         detail.isAccountLoadComplete = { [weak self] in self?.isAccountLoadComplete() ?? false }
+        detail.onRenameAccount = { [weak self] id, label in self?.performRenameAccount(id: id, to: label) }
+        detail.onDeleteAccount = { [weak self] id in self?.confirmAccountRemoval(id: id) }
+        detail.onToggleMenuBar = { [weak self] id, shows in self?.performSetShowsInMenuBar(shows, for: id) }
+
         for page in [home, models, detail] as [NSViewController] {
             (page as? any WindowToolbarContributor)?.onToolbarStateChange = { [weak self] in self?.updateToolbar() }
         }
         splitController.commandPage = { [weak self] in self?.visiblePage }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(accessibilityDisplayOptionsChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
         guard let window else { return }
 
         let sidebarController = NSViewController()
@@ -136,16 +159,17 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         accountScroll.drawsBackground = false
         accountScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        for (button, symbol, label, action) in [
-            (addAccountButton, "plus", "Add Account", #selector(addAccount(_:))),
-            (removeAccountButton, "minus", "Delete Account", #selector(removeSelectedAccount(_:)))
+        for (button, symbol, label, tip, action) in [
+            (addAccountButton, "plus", "Add Account", "Add Account (⌘N)", #selector(addAccount(_:))),
+            (removeAccountButton, "minus", "Delete Account", "Delete Account…", #selector(removeSelectedAccount(_:))),
+            (settingsButton, "gearshape", "Settings", "Settings… (⌘,)", #selector(openSettingsFromSidebar(_:)))
         ] {
             button.target = self
             button.action = action
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
             button.imagePosition = .imageOnly
             button.bezelStyle = .texturedRounded
-            button.toolTip = label
+            button.toolTip = tip
             button.setAccessibilityLabel(label)
             button.translatesAutoresizingMaskIntoConstraints = false
             button.widthAnchor.constraint(equalToConstant: 28).isActive = true
@@ -156,21 +180,37 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         sidebarActions.alignment = .centerY
         sidebarActions.spacing = 6
         sidebarActions.translatesAutoresizingMaskIntoConstraints = false
-        let sidebar = BrandBackgroundView(color: BrandPalette.sidebarBackground)
-        sidebar.addSubview(accountScroll)
-        sidebar.addSubview(sidebarActions)
+        updateSidebarBackground()
+        sidebarBackgroundView.addSubview(accountScroll)
+        sidebarBackgroundView.addSubview(sidebarActions)
+        sidebarBackgroundView.addSubview(settingsButton)
         NSLayoutConstraint.activate([
-            accountScroll.topAnchor.constraint(equalTo: sidebar.topAnchor),
-            accountScroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
-            accountScroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            accountScroll.topAnchor.constraint(equalTo: sidebarBackgroundView.topAnchor),
+            accountScroll.leadingAnchor.constraint(equalTo: sidebarBackgroundView.leadingAnchor),
+            accountScroll.trailingAnchor.constraint(equalTo: sidebarBackgroundView.trailingAnchor),
             accountScroll.bottomAnchor.constraint(equalTo: sidebarActions.topAnchor, constant: -8),
-            sidebarActions.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
-            sidebarActions.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -12)
+            sidebarActions.leadingAnchor.constraint(equalTo: sidebarBackgroundView.leadingAnchor, constant: 12),
+            sidebarActions.bottomAnchor.constraint(equalTo: sidebarBackgroundView.bottomAnchor, constant: -12),
+            settingsButton.trailingAnchor.constraint(equalTo: sidebarBackgroundView.trailingAnchor, constant: -12),
+            settingsButton.centerYAnchor.constraint(equalTo: sidebarActions.centerYAnchor)
         ])
-        return sidebar
+        return sidebarBackgroundView
+    }
+
+    private func updateSidebarBackground() {
+        sidebarBackgroundView.color = BrandPalette.usesLiquidGlassSidebar ? nil : BrandPalette.sidebarBackground
+    }
+
+    @objc private func accessibilityDisplayOptionsChanged(_ notification: Notification) {
+        updateSidebarBackground()
+    }
+
+    @objc private func openSettingsFromSidebar(_ sender: Any?) {
+        showSettings()
     }
 
     func render() {
+        activeAddAccountSheet?.updateDiscovery(model.localDiscovery)
         let previousID = selectedID
         let now = Date()
         let names = InterfaceFormatting.accountNames(model.profiles)
@@ -180,13 +220,13 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         isUpdatingSelection = true
         let profilesChanged = displayedProfiles != model.profiles
         if profilesChanged { displayedProfiles = model.profiles }
-        if profilesChanged || table.numberOfRows != displayedProfiles.count + Self.accountRowOffset {
+        if profilesChanged || table.numberOfRows != totalSidebarRows {
             sidebarDisplays = nextDisplays
             table.reloadData()
         } else {
             for (index, profile) in displayedProfiles.enumerated() where sidebarDisplays[profile.id] != nextDisplays[profile.id] {
                 if let display = nextDisplays[profile.id] {
-                    let row = index + Self.accountRowOffset
+                    let row = index + firstAccountRow
                     (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? AccountSidebarCellView)?.render(display)
                 }
             }
@@ -210,7 +250,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
             if let selectedID, let row = sidebarRow(for: selectedID) {
                 table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             } else if let first = model.profiles.first {
-                table.selectRowIndexes(IndexSet(integer: Self.accountRowOffset), byExtendingSelection: false)
+                table.selectRowIndexes(IndexSet(integer: firstAccountRow), byExtendingSelection: false)
                 selectedID = first.id
             } else {
                 selectedID = nil
@@ -222,6 +262,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         if let platform, !model.profiles.contains(where: { $0.id == platform.accountID }) { showAccountDetail() }
         addAccountButton.isEnabled = canModifyAccounts && isAccountLoadComplete() && !model.hasAccountLoadFailure
         detail.render(accountID: selectedID)
+        if section == .settings { settings.refresh() }
         updateRemoveAvailability()
         updateToolbar()
         if section == .home {
@@ -272,6 +313,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         leavePlatform()
         hideHome()
         installPage(models)
+        models.activate()
         setSection(.models)
         render()
         window?.recalculateKeyViewLoop()
@@ -299,6 +341,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         selectedID = accountID
         platform = controller
         controller.onBack = { [weak self] in self?.showAccountDetail(); self?.render() }
+        controller.onToolbarStateChange = { [weak self] in self?.updateToolbar() }
         installPage(controller)
         setSection(.platform)
         controller.presentPane()
@@ -309,6 +352,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     private func leavePlatform() {
         platform?.hidePane()
         platform?.onBack = nil
+        platform?.onToolbarStateChange = nil
         if let platform, platform.isViewLoaded { platform.view.removeFromSuperview() }
         platform = nil
     }
@@ -338,7 +382,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         guard canModifyAccounts, window?.attachedSheet == nil,
               let profile = model.profiles.first(where: { $0.id == id }) else { return }
         switch profile.provider {
-        case .claude: onClaudeConnection?(id, InterfaceFormatting.accountIdentity(profile))
+        case .claude: onClaudeConnection?(id, InterfaceFormatting.accountIdentity(profile), nil)
         case .codex: model.signInCodex(id)
         case .google: model.reconnectGoogleAccount(id)
         }
@@ -354,8 +398,8 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
 
     private var currentToolbarContributor: (any WindowToolbarContributor)? {
         switch section {
-        case .home, .models, .account: visiblePage as? any WindowToolbarContributor
-        case .settings, .platform: nil
+        case .home, .models, .account, .platform: visiblePage as? any WindowToolbarContributor
+        case .settings: nil
         }
     }
 
@@ -377,7 +421,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         case .settings: title = "Settings"
         case .account, .platform:
             title = selectedID.flatMap { InterfaceFormatting.accountNames(model.profiles)[$0] } ?? "Accounts"
-            if section == .platform { subtitle = "API Credits" }
+            if section == .platform, subtitle.isEmpty { subtitle = "API Credits" }
         }
         if window.title != title { window.title = title }
         if window.subtitle != subtitle { window.subtitle = subtitle }
@@ -397,6 +441,10 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     // MARK: Window
+
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        accountsUndoManager
+    }
 
     func windowWillClose(_ notification: Notification) {
         platform?.hidePane(pauseRefresh: true)
@@ -431,7 +479,15 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
 
     // MARK: Sidebar
 
-    func numberOfRows(in tableView: NSTableView) -> Int { displayedProfiles.count + Self.accountRowOffset }
+    func numberOfRows(in tableView: NSTableView) -> Int { totalSidebarRows }
+
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+        hasAccountsSectionHeader && row == Self.accountsHeaderRow
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        !(hasAccountsSectionHeader && row == Self.accountsHeaderRow)
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if row == Self.homeRow {
@@ -448,6 +504,13 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
             cell.textField?.textColor = BrandPalette.label
             return cell
         }
+        if hasAccountsSectionHeader, row == Self.accountsHeaderRow {
+            let identifier = NSUserInterfaceItemIdentifier("accountsHeader")
+            let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarSectionHeaderCellView
+                ?? SidebarSectionHeaderCellView(title: "Accounts")
+            cell.identifier = identifier
+            return cell
+        }
         guard let index = profileIndex(forSidebarRow: row), let display = sidebarDisplays[displayedProfiles[index].id] else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("account")
         let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? AccountSidebarCellView ?? AccountSidebarCellView()
@@ -460,6 +523,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         let identifier = NSUserInterfaceItemIdentifier("sidebarRow")
         let rowView = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarRowView ?? SidebarRowView()
         rowView.identifier = identifier
+        rowView.isHoverable = !(hasAccountsSectionHeader && row == Self.accountsHeaderRow)
         return rowView
     }
 
@@ -470,6 +534,8 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         var text: String
         var indicator = AccountSidebarCellView.Indicator.none
         var state: String
+        var remainingFraction: Double?
+        var barColor: NSColor?
         switch summary {
         case let .available(remaining, _, windowTitle):
             let limiting = snapshot?.currentWindows.first(where: { $0.title == windowTitle })
@@ -479,6 +545,8 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
             indicator = AccountSidebarCellView.Indicator(tone)
             text = ([tone.word].compactMap { $0 } + [value, window]).joined(separator: " · ")
             state = ([tone.word].compactMap { $0 } + [value]).joined(separator: ". ") + ". Lowest remaining current quota: \(window)."
+            remainingFraction = max(0, min(1, remaining / 100))
+            barColor = BrandPalette.quotaFillColor(for: tone, isStale: false)
         case .unknown:
             indicator = .unavailable
             text = "Unavailable"
@@ -491,25 +559,46 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
             indicator = .stale
             text = lastRead.map { "Stale · last read \(Self.shortTime($0))" } ?? "Stale"
             state = "Stale. The last reading is at least five minutes old or a reset has passed. Choose Refresh All to check usage."
+            if let used = snapshot?.currentWindows.compactMap(\.utilizationPercent).filter(\.isFinite).max() {
+                remainingFraction = max(0, min(1, (100 - used) / 100))
+                barColor = BrandPalette.quotaFillColor(for: .neutral, isStale: true)
+            }
         case .unavailable:
             indicator = .unavailable
             text = "Unavailable"
             state = "Unavailable. The provider could not supply current usage."
         case .authenticationRequired:
             indicator = .signInRequired
-            text = "Sign-in required"
-            state = "Sign-in required. Choose Reconnect… on the account page."
+            if profile.source == .claudeOAuth, snapshot?.needsKeychainPermission == true {
+                text = "Keychain access needed"
+                state = "Keychain access needed. Choose Allow Keychain Access… to restore readings."
+            } else {
+                text = "Sign-in required"
+                state = "Sign-in required. Choose Reconnect… on the account page."
+            }
         }
         if model.isAwaitingCodexSignIn(profile.id) {
             indicator = .waitingForSignIn
             text = "Waiting for sign-in"
             state = "Waiting for Codex sign-in in Terminal."
+            remainingFraction = nil
+            barColor = nil
         }
         var description = "\(name), \(InterfaceFormatting.accountIdentity(profile)). \(state)"
         if let lastRead { description += " Last read \(InterfaceFormatting.exactDate(lastRead))." }
         if InterfaceFormatting.accountEmail(profile) == "Email unavailable" { description += " Email unavailable." }
-        return AccountSidebarCellView.Display(identity: name, provider: profile.provider,
-                                              quotaText: text, indicator: indicator, description: description)
+        let showsMenuBarPin = model.showsInMenuBar(profile.id)
+        if showsMenuBarPin { description += " Shown in menu bar." }
+        return AccountSidebarCellView.Display(
+            identity: name,
+            provider: profile.provider,
+            quotaText: text,
+            indicator: indicator,
+            description: description,
+            remainingFraction: remainingFraction,
+            barColor: barColor,
+            showsMenuBarPin: showsMenuBarPin
+        )
     }
 
     private static func shortTime(_ date: Date) -> String {
@@ -519,14 +608,18 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard row >= Self.accountRowOffset else { return tableView.rowHeight }
+        if row == Self.homeRow || row == Self.modelsRow { return tableView.rowHeight }
+        if hasAccountsSectionHeader, row == Self.accountsHeaderRow { return 24 }
         let identitySize: CGFloat = switch tableView.effectiveRowSizeStyle {
         case .small: 11
         case .large: 15
         default: NSFont.systemFontSize
         }
         let quotaFont = AccountSidebarCellView.quotaFont(identitySize: identitySize)
-        return tableView.rowHeight + ceil(NSLayoutManager().defaultLineHeight(for: quotaFont)) + AccountSidebarCellView.lineSpacing
+        return tableView.rowHeight
+            + ceil(NSLayoutManager().defaultLineHeight(for: quotaFont))
+            + AccountSidebarCellView.lineSpacing
+            + AccountSidebarCellView.barExtraHeight
     }
 
     @objc private func selectClickedSidebarRow(_ sender: Any?) {
@@ -572,45 +665,34 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     private func presentAddAccountSheet(provider: Provider) {
         guard canModifyAccounts, isAccountLoadComplete(), !model.hasAccountLoadFailure,
               let window, window.attachedSheet == nil else { return }
-        AddAccountSheetController(provider: provider, availableProviders: model.availableProviders).present(in: window) { [weak self] provider in
-            self?.beginAccountConnection(provider)
+        if !model.isDemo { model.refreshLocalDiscovery() }
+        let existingClaudeCount = model.profiles.filter { $0.provider == .claude }.count
+        let existingGooglePaths = Set(model.profiles.filter { $0.provider == .google }.compactMap(\.sourcePath))
+        let sheet = AddAccountSheetController(
+            provider: provider,
+            availableProviders: model.availableProviders,
+            existingClaudeCount: existingClaudeCount,
+            existingGooglePaths: existingGooglePaths,
+            localDiscovery: model.localDiscovery,
+            onRefreshDiscovery: { [weak self] in self?.model.refreshLocalDiscovery() }
+        )
+        activeAddAccountSheet = sheet
+        sheet.present(in: window) { [weak self] choice in
+            self?.beginAccountConnection(choice)
         }
     }
 
-    private func beginAccountConnection(_ provider: Provider) {
+    private func beginAccountConnection(_ choice: AddAccountSheetController.Choice) {
         guard canModifyAccounts, isAccountLoadComplete(), !model.hasAccountLoadFailure else { return }
-        switch provider {
-        case .claude:
-            onClaudeConnection?(nil, "Claude Account")
-        case .codex:
-            model.importAccount(provider: .codex, label: "Codex Account")
-        case .google:
-            let defaultPath = AntigravityCaptureInstallation.defaultConfigurationURL
-                .standardizedFileURL.resolvingSymlinksInPath().path
-            if !model.profiles.contains(where: { $0.provider == .google && $0.sourcePath == defaultPath }) {
-                model.importAccount(provider: .google, label: "Google Account")
-            } else {
-                chooseAntigravityDirectory()
-            }
-        }
-    }
-
-    private func chooseAntigravityDirectory() {
-        guard let window, window.attachedSheet == nil else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.showsHiddenFiles = true
-        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini", isDirectory: true)
-        panel.prompt = "Connect"
-        panel.message = "Choose the Antigravity CLI configuration directory for this Google account."
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            Task { @MainActor in
-                self?.model.importAccount(provider: .google, label: "Google Account", configurationURL: url)
-            }
+        switch choice {
+        case .claude(let customLabel):
+            onClaudeConnection?(nil, customLabel ?? "Claude Account", customLabel)
+        case .codexCurrentLogin(let customLabel):
+            model.importCodexUsingCurrentLogin(customLabel: customLabel)
+        case .codexSeparate(let customLabel):
+            model.importCodexSeparately(customLabel: customLabel)
+        case .google(let directory, let customLabel):
+            model.importGoogle(directory: directory, customLabel: customLabel)
         }
     }
 
@@ -620,11 +702,58 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     private var canModifyAccounts: Bool { !model.isDemo && !model.isChangingAccounts && !model.isRefreshing }
 
     private func accountContextMenu(row: Int) -> NSMenu? {
-        guard let id = accountID(forSidebarRow: row) else { return nil }
+        guard let id = accountID(forSidebarRow: row),
+              let profile = model.profiles.first(where: { $0.id == id }) else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let canChange = canModifyAccounts && window?.attachedSheet == nil
+        let noSheet = window?.attachedSheet == nil
+        let canChange = canModifyAccounts && noSheet
+        let canEditMetadata = model.canEditAccountMetadata && noSheet
         let index = displayedProfiles.firstIndex { $0.id == id }
+
+        let refresh = NSMenuItem(title: "Refresh Account", action: #selector(refreshAccountFromMenu(_:)), keyEquivalent: "")
+        refresh.target = self
+        refresh.representedObject = id
+        refresh.isEnabled = canChange
+        menu.addItem(refresh)
+
+        if profile.source == .claudeOAuth, model.snapshots[id]?.needsKeychainPermission == true {
+            let keychain = NSMenuItem(title: "Allow Keychain Access…", action: #selector(allowKeychainFromMenu(_:)), keyEquivalent: "")
+            keychain.target = self
+            keychain.representedObject = id
+            keychain.isEnabled = canChange
+            menu.addItem(keychain)
+        }
+
+        if profile.source != .codexDefaultLogin {
+            let reconnect = NSMenuItem(title: "Reconnect…", action: #selector(reconnectAccountFromMenu(_:)), keyEquivalent: "")
+            reconnect.target = self
+            reconnect.representedObject = id
+            reconnect.isEnabled = canChange
+            menu.addItem(reconnect)
+        }
+
+        let billing = NSMenuItem(title: "Open Billing", action: #selector(openBillingFromMenu(_:)), keyEquivalent: "")
+        billing.target = self
+        billing.representedObject = id
+        billing.isEnabled = noSheet
+        menu.addItem(billing)
+
+        menu.addItem(.separator())
+
+        let rename = NSMenuItem(title: "Rename…", action: #selector(renameAccountFromMenu(_:)), keyEquivalent: "")
+        rename.target = self
+        rename.representedObject = id
+        rename.isEnabled = canEditMetadata
+        menu.addItem(rename)
+
+        let menuBar = NSMenuItem(title: "Show in Menu Bar", action: #selector(toggleMenuBarFromMenu(_:)), keyEquivalent: "")
+        menuBar.target = self
+        menuBar.representedObject = id
+        menuBar.state = model.showsInMenuBar(id) ? .on : .off
+        menuBar.isEnabled = !model.isDemo
+        menu.addItem(menuBar)
+
         for (title, action, key, enabled) in [
             ("Move Up", #selector(moveAccountUpFromMenu(_:)), NSUpArrowFunctionKey, (index ?? 0) > 0),
             ("Move Down", #selector(moveAccountDownFromMenu(_:)), NSDownArrowFunctionKey, (index ?? displayedProfiles.count) < displayedProfiles.count - 1)
@@ -633,17 +762,13 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
             move.keyEquivalentModifierMask = [.command, .option]
             move.target = self
             move.representedObject = id
-            move.isEnabled = canChange && enabled
+            move.isEnabled = canEditMetadata && enabled
             menu.addItem(move)
         }
+
         menu.addItem(.separator())
-        let menuBar = NSMenuItem(title: "Show in Menu Bar", action: #selector(toggleMenuBarFromMenu(_:)), keyEquivalent: "")
-        menuBar.target = self
-        menuBar.representedObject = id
-        menuBar.state = model.showsInMenuBar(id) ? .on : .off
-        menu.addItem(menuBar)
-        menu.addItem(.separator())
-        let item = NSMenuItem(title: "Delete", action: #selector(removeAccountFromMenu(_:)), keyEquivalent: "")
+
+        let item = NSMenuItem(title: "Delete…", action: #selector(removeAccountFromMenu(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = id
         item.isEnabled = canChange
@@ -666,6 +791,52 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         reconnectAccount(id: id)
     }
 
+    @objc func renameSelectedAccount(_ sender: Any?) {
+        guard model.canEditAccountMetadata, window?.attachedSheet == nil,
+              let id = selectedSidebarAccountID else { return }
+        renameAccount(id: id)
+    }
+
+    private func renameAccount(id: UUID) {
+        guard model.canEditAccountMetadata, window?.attachedSheet == nil,
+              model.profiles.contains(where: { $0.id == id }) else { return }
+        showAccount(id: id)
+        detail.focusNameEditor()
+    }
+
+    private func performRenameAccount(id: UUID, to customLabel: String?) {
+        guard model.canEditAccountMetadata,
+              let profile = model.profiles.first(where: { $0.id == id }) else { return }
+        let normalizedNext = customLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedNext = normalizedNext?.isEmpty == false ? normalizedNext : nil
+        let previousLabel = profile.customLabel
+        guard previousLabel != resolvedNext else { return }
+        accountsUndoManager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                target.performRenameAccount(id: id, to: previousLabel)
+            }
+        }
+        accountsUndoManager.setActionName("Rename Account")
+        model.renameAccount(id: id, customLabel: resolvedNext)
+    }
+
+    private func toggleMenuBar(for id: UUID) {
+        performSetShowsInMenuBar(!model.showsInMenuBar(id), for: id)
+    }
+
+    private func performSetShowsInMenuBar(_ shows: Bool, for id: UUID) {
+        guard !model.isDemo, model.profiles.contains(where: { $0.id == id }) else { return }
+        let previous = model.showsInMenuBar(id)
+        guard previous != shows else { return }
+        accountsUndoManager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                target.performSetShowsInMenuBar(previous, for: id)
+            }
+        }
+        accountsUndoManager.setActionName("Show in Menu Bar")
+        model.setShowsInMenuBar(shows, for: id)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(removeSelectedAccount(_:)):
@@ -673,6 +844,8 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         case #selector(reconnectSelectedAccount(_:)):
             canModifyAccounts && window?.attachedSheet == nil
                 && selectedSidebarAccountID.flatMap { id in model.profiles.first { $0.id == id } }.map { $0.source != .codexDefaultLogin } == true
+        case #selector(renameSelectedAccount(_:)):
+            model.canEditAccountMetadata && window?.attachedSheet == nil && selectedSidebarAccountID != nil
         case #selector(addAccount(_:)):
             canModifyAccounts && isAccountLoadComplete() && !model.hasAccountLoadFailure && window?.attachedSheet == nil
         case #selector(moveSelectedAccountUp(_:)):
@@ -683,9 +856,41 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         }
     }
 
+    @objc private func refreshAccountFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        model.refreshAccount(id)
+    }
+
+    @objc private func allowKeychainFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        model.allowKeychainAccess(id)
+    }
+
+    @objc private func reconnectAccountFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        reconnectAccount(id: id)
+    }
+
+    @objc private func openBillingFromMenu(_ sender: NSMenuItem) {
+        guard window?.attachedSheet == nil,
+              let id = sender.representedObject as? UUID,
+              let profile = model.profiles.first(where: { $0.id == id }) else { return }
+        let address = switch profile.provider {
+        case .claude: "https://platform.claude.com/settings/billing"
+        case .codex: "https://platform.openai.com/settings/organization/billing/overview"
+        case .google: "https://one.google.com/ai"
+        }
+        if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+    }
+
+    @objc private func renameAccountFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        renameAccount(id: id)
+    }
+
     @objc private func toggleMenuBarFromMenu(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
-        model.setShowsInMenuBar(!model.showsInMenuBar(id), for: id)
+        toggleMenuBar(for: id)
     }
 
     @objc private func removeAccountFromMenu(_ sender: NSMenuItem) {
@@ -697,15 +902,36 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         guard canModifyAccounts, let window, window.attachedSheet == nil,
               let profile = model.profiles.first(where: { $0.id == id }) else { return }
         let alert = NSAlert()
+        alert.alertStyle = .warning
         alert.messageText = "Delete \(InterfaceFormatting.accountIdentity(profile))?"
-        alert.informativeText = "Removes this profile and its saved usage from Little Limits."
-        alert.addButton(withTitle: "Delete")
-        alert.addButton(withTitle: "Cancel")
+        alert.informativeText = Self.removalExplanation(for: profile.source)
+        let deleteButton = alert.addButton(withTitle: "Delete")
+        deleteButton.hasDestructiveAction = true
+        deleteButton.keyEquivalent = ""
+        let cancelButton = alert.addButton(withTitle: "Cancel")
+        cancelButton.keyEquivalent = "\u{1b}"
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .alertFirstButtonReturn,
                   self.model.profiles.contains(where: { $0.id == id }) else { return }
             guard self.canModifyAccounts else { self.showAccountRemovalError(); return }
             self.model.removeAccount(id)
+        }
+    }
+
+    private static func removalExplanation(for source: AccountSource) -> String {
+        switch source {
+        case .claudeOAuth:
+            "Removes this profile, its saved usage, and its Keychain sign-in from Little Limits. Your Claude account and local usage history are not affected."
+        case .claudeCLI:
+            "Removes this profile and its capture hook from Little Limits. Your Claude Code login and local usage history are not affected."
+        case .codexDefaultLogin:
+            "Removes this profile and its saved usage from Little Limits. Your Codex CLI login on this Mac and local usage history are not affected."
+        case .codexCLI:
+            "Removes this profile, its isolated Codex folder, and its saved usage from Little Limits. Your default Codex CLI login and local usage history are not affected."
+        case .antigravityCLI:
+            "Removes this profile and its Antigravity capture hook from Little Limits. Your Google login and local usage history are not affected."
+        case .manual, .demo:
+            "Removes this profile and its saved usage from Little Limits. Your provider account and local usage history are not affected."
         }
     }
 
@@ -736,7 +962,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     private func canMoveSelectedAccount(by offset: Int) -> Bool {
-        guard canModifyAccounts, window?.attachedSheet == nil, let id = selectedSidebarAccountID,
+        guard model.canEditAccountMetadata, window?.attachedSheet == nil, let id = selectedSidebarAccountID,
               let index = displayedProfiles.firstIndex(where: { $0.id == id }) else { return false }
         return displayedProfiles.indices.contains(index + offset)
     }
@@ -747,13 +973,19 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     private func moveAccount(id: UUID, toIndex index: Int) {
-        guard canModifyAccounts, window?.attachedSheet == nil,
+        guard model.canEditAccountMetadata, window?.attachedSheet == nil,
               let source = displayedProfiles.firstIndex(where: { $0.id == id }),
               displayedProfiles.indices.contains(index), index != source else { return }
+        accountsUndoManager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                target.moveAccount(id: id, toIndex: source)
+            }
+        }
+        accountsUndoManager.setActionName("Move Account")
         isUpdatingSelection = true
         table.beginUpdates()
         displayedProfiles.insert(displayedProfiles.remove(at: source), at: index)
-        table.moveRow(at: source + Self.accountRowOffset, to: index + Self.accountRowOffset)
+        table.moveRow(at: source + firstAccountRow, to: index + firstAccountRow)
         table.endUpdates()
         if section == .account || section == .platform, let selectedID, let row = sidebarRow(for: selectedID) {
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -763,7 +995,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard canModifyAccounts, let id = accountID(forSidebarRow: row) else { return nil }
+        guard model.canEditAccountMetadata, let id = accountID(forSidebarRow: row) else { return nil }
         let item = NSPasteboardItem()
         item.setString(id.uuidString, forType: Self.accountPasteboardType)
         return item
@@ -775,18 +1007,18 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
 
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        guard info.draggingSource as? NSTableView === tableView, canModifyAccounts, window?.attachedSheet == nil,
+        guard info.draggingSource as? NSTableView === tableView, model.canEditAccountMetadata, window?.attachedSheet == nil,
               let id = draggedAccountID(info), let source = displayedProfiles.firstIndex(where: { $0.id == id }) else { return [] }
-        let gap = min(max(row, Self.accountRowOffset), displayedProfiles.count + Self.accountRowOffset)
+        let gap = min(max(row, firstAccountRow), displayedProfiles.count + firstAccountRow)
         if gap != row || dropOperation != .above { tableView.setDropRow(gap, dropOperation: .above) }
-        let insertion = gap - Self.accountRowOffset
+        let insertion = gap - firstAccountRow
         return insertion == source || insertion == source + 1 ? [] : .move
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
         guard let id = draggedAccountID(info), let source = displayedProfiles.firstIndex(where: { $0.id == id }) else { return false }
-        let insertion = row - Self.accountRowOffset
+        let insertion = row - firstAccountRow
         let destination = insertion > source ? insertion - 1 : insertion
         guard destination != source else { return false }
         moveAccount(id: id, toIndex: destination)
@@ -794,8 +1026,8 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     private func profileIndex(forSidebarRow row: Int) -> Int? {
-        let index = row - Self.accountRowOffset
-        guard displayedProfiles.indices.contains(index) else { return nil }
+        let index = row - firstAccountRow
+        guard index >= 0, displayedProfiles.indices.contains(index) else { return nil }
         return index
     }
 
@@ -808,15 +1040,17 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
 
     private func sidebarRow(for accountID: UUID) -> Int? {
         guard let index = displayedProfiles.firstIndex(where: { $0.id == accountID }) else { return nil }
-        return index + Self.accountRowOffset
+        return index + firstAccountRow
     }
 }
 
 @MainActor
 private final class BrandBackgroundView: NSView {
-    private let color: NSColor
+    var color: NSColor? {
+        didSet { needsDisplay = true }
+    }
 
-    init(color: NSColor) {
+    init(color: NSColor?) {
         self.color = color
         super.init(frame: .zero)
         wantsLayer = true
@@ -827,7 +1061,7 @@ private final class BrandBackgroundView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = color.cgColor }
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = color?.cgColor }
     }
 
     override func viewDidChangeEffectiveAppearance() {

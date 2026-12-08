@@ -12,7 +12,7 @@ final class HomeForecastHistory {
         case unavailable(String)
     }
 
-    nonisolated static let observedSpan: TimeInterval = 15 * 86_400
+    nonisolated static let observedSpan: TimeInterval = 31 * 86_400
 
     var onChange: (() -> Void)?
     private(set) var readings: [QuotaReading] = []
@@ -21,6 +21,7 @@ final class HomeForecastHistory {
     private let source: Source
     private var observation: AnyDatabaseCancellable?
     private var lowerBound = Date.distantPast
+    private var demonstratedProfileIDs: [UUID] = []
 
     init(source: Source) {
         self.source = source
@@ -66,8 +67,15 @@ final class HomeForecastHistory {
                     self?.onChange?()
                 })
         case .demonstration:
-            guard readings.isEmpty, !snapshots.isEmpty else { return }
-            readings = HomeForecastDemonstration.readings(profiles: profiles, snapshots: snapshots, now: now)
+            let profileIDs = profiles.map(\.id)
+            guard !snapshots.isEmpty, readings.isEmpty || demonstratedProfileIDs != profileIDs else { return }
+            demonstratedProfileIDs = profileIDs
+            let generated = HomeForecastDemonstration.readings(profiles: profiles, snapshots: snapshots, now: now)
+            readings = generated
+            let latestByAccount = Dictionary(grouping: generated, by: \.accountID).compactMapValues { group in
+                group.max { $0.observedAt < $1.observedAt }
+            }
+            latestReadings = Array(latestByAccount.values)
         case .unavailable:
             break
         }

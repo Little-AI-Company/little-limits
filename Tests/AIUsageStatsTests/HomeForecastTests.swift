@@ -75,7 +75,7 @@ func databaseHistoryKeepsTheLatestReadingOfAnyAge() async throws {
         QuotaReading(provider: .claude, accountID: account, windowID: "seven_day", usedPercent: used, resetsAt: nil,
                      windowDurationMinutes: nil, observedAt: now.addingTimeInterval(-daysAgo * 86_400), source: .claudeOAuth)
     }
-    try database.recordQuotaReadings([reading(firstAccount, daysAgo: 30, used: 10), reading(firstAccount, daysAgo: 20, used: 20),
+    try database.recordQuotaReadings([reading(firstAccount, daysAgo: 45, used: 10), reading(firstAccount, daysAgo: 35, used: 20),
                                       reading(secondAccount, daysAgo: 1, used: 5)])
     let history = HomeForecastHistory(source: .database(database))
     await withCheckedContinuation { continuation in

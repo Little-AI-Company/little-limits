@@ -12,7 +12,11 @@ private final class ConsoleObservationHandler: NSObject, WKScriptMessageHandler 
 }
 
 @MainActor
-final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate, WKUIDelegate {
+final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate, WKUIDelegate,
+                                          WindowToolbarContributor, WindowCommandHandling, NSMenuItemValidation {
+    private static let backItem = NSToolbarItem.Identifier("ClaudePlatformBack")
+    private static let connectionItem = NSToolbarItem.Identifier("ClaudePlatformConnection")
+
     private struct BrowserResponse: Decodable {
         let status: Int
         let contentType: String
@@ -26,18 +30,28 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
     private let status = InterfaceControls.label("")
     private let headingTitle = InterfaceControls.label("Connect API Credits", size: 17, weight: .semibold)
     private let instruction = InterfaceControls.label("", size: 12)
+    private let passkeyTip = InterfaceControls.label(
+        "Passkeys and security keys do not work here. If Google or Claude asks for one, choose Try another way and use your password or a code.",
+        size: 12
+    )
     private let accountContext = InterfaceControls.label("", size: 12)
+    private let mismatchRow = NSStackView()
+    private let mismatchLabel = InterfaceControls.label("", size: 12)
+    private let switchAccountButton = NSButton(title: "Sign In as Different Account", target: nil, action: nil)
+    private let keepReturnButton = NSButton(title: "Keep & Return", target: nil, action: nil)
     private var platformEmail: String?
     private var hasDiscoveredAccount = false
     private let organizationControls = NSStackView()
-    private let connectionActions = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let connectionMenu = NSMenu(title: "Connection")
     private let reloadItem = NSMenuItem(title: "Reload Sign-in", action: #selector(showSignIn(_:)), keyEquivalent: "")
+    private let openBillingItem = NSMenuItem(title: "Open Billing in Browser", action: #selector(openBillingInBrowser(_:)), keyEquivalent: "")
     private let detailsItem = NSMenuItem(title: "Connection Details…", action: #selector(showDetails(_:)), keyEquivalent: "")
+    private let disconnectSeparator = NSMenuItem.separator()
     private let disconnectItem = NSMenuItem(title: "Disconnect", action: #selector(disconnect(_:)), keyEquivalent: "")
     private var statusDetail: String?
     private var needsSignIn = false
     private let organization = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let readButton = NSButton(title: "Continue", target: nil, action: nil)
+    private let readButton = PrimaryActionButton(title: "Continue", target: nil, action: nil)
     private var organizations: [ClaudeConsoleOrganization] = []
     private var isFetching = false
     private var navigationWaiter: CheckedContinuation<Void, Error>?
@@ -50,9 +64,18 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
     private var isRetired = false
     var accountID: UUID { profile.id }
     var onBack: (() -> Void)?
+    var onToolbarStateChange: (() -> Void)?
     private var isPaneVisible = false
     private let billingURL = URL(string: "https://platform.claude.com/settings/billing")!
     private let parkingURL = ClaudeConsoleClient.accountURL
+
+    let toolbarItemIdentifiers: [NSToolbarItem.Identifier] = [
+        ClaudePlatformViewController.backItem,
+        .flexibleSpace,
+        ClaudePlatformViewController.connectionItem
+    ]
+
+    var windowSubtitle: String { "API Credits" }
 
     init(profile: AccountProfile, model: ApplicationModel) {
         self.profile = profile
@@ -67,8 +90,44 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
                                                                        forMainFrameOnly: true))
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        configureConnectionMenu()
     }
     required init?(coder: NSCoder) { nil }
+
+    private func configureConnectionMenu() {
+        connectionMenu.autoenablesItems = false
+        for item in [reloadItem, openBillingItem, detailsItem, disconnectItem] {
+            item.target = self
+        }
+        connectionMenu.items = [reloadItem, openBillingItem, detailsItem, disconnectSeparator, disconnectItem]
+    }
+
+    func makeToolbarItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
+        switch identifier {
+        case Self.backItem:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Back"
+            item.paletteLabel = "Back"
+            item.title = "Back"
+            item.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(backToAccount(_:))
+            item.toolTip = "Back to account overview (⌘[)"
+            return item
+        case Self.connectionItem:
+            let item = NSMenuToolbarItem(itemIdentifier: identifier)
+            item.label = "Connection"
+            item.paletteLabel = "Connection"
+            item.title = "Connection"
+            item.showsIndicator = true
+            item.menu = connectionMenu
+            item.toolTip = "Platform connection actions"
+            return item
+        default:
+            return nil
+        }
+    }
 
     override func loadView() {
         let root = NSView()
@@ -80,25 +139,54 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
         organization.setAccessibilityLabel("Claude Platform organization")
         organization.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         organization.widthAnchor.constraint(lessThanOrEqualToConstant: 340).isActive = true
-        connectionActions.addItem(withTitle: "Connection")
-        connectionActions.setAccessibilityLabel("Platform connection actions")
-        connectionActions.menu?.autoenablesItems = false
-        for item in [reloadItem, detailsItem, disconnectItem] {
-            item.target = self
-            connectionActions.menu?.addItem(item)
-        }
-        let back = NSButton(title: "Back", target: self, action: #selector(backToAccount(_:)))
-        back.setAccessibilityLabel("Back to account overview")
-        let heading = NSStackView(views: [back, headingTitle])
-        heading.orientation = .horizontal
-        heading.alignment = .firstBaseline
-        heading.spacing = 16
+
         headingTitle.textColor = BrandPalette.label
         accountContext.textColor = BrandPalette.secondaryLabel
         instruction.textColor = BrandPalette.label
+        passkeyTip.textColor = BrandPalette.secondaryLabel
         status.textColor = BrandPalette.secondaryLabel
         accountContext.lineBreakMode = .byTruncatingMiddle
         accountContext.maximumNumberOfLines = 2
+
+        let mismatchIcon = NSImageView()
+        mismatchIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Warning")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        mismatchIcon.contentTintColor = StateSymbolColor.warning
+        mismatchIcon.setContentHuggingPriority(.required, for: .horizontal)
+        mismatchIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        mismatchLabel.textColor = BrandPalette.label
+        mismatchLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        switchAccountButton.target = self
+        switchAccountButton.action = #selector(signInAsDifferentAccount(_:))
+        switchAccountButton.controlSize = .small
+        switchAccountButton.setContentHuggingPriority(.required, for: .horizontal)
+        switchAccountButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        keepReturnButton.target = self
+        keepReturnButton.action = #selector(keepAndReturn(_:))
+        keepReturnButton.controlSize = .small
+        keepReturnButton.setContentHuggingPriority(.required, for: .horizontal)
+        keepReturnButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let mismatchActions = NSStackView(views: [switchAccountButton, keepReturnButton])
+        mismatchActions.orientation = .horizontal
+        mismatchActions.alignment = .centerY
+        mismatchActions.spacing = 8
+
+        let mismatchTextRow = NSStackView(views: [mismatchIcon, mismatchLabel])
+        mismatchTextRow.orientation = .horizontal
+        mismatchTextRow.alignment = .firstBaseline
+        mismatchTextRow.spacing = 6
+
+        mismatchRow.orientation = .vertical
+        mismatchRow.alignment = .leading
+        mismatchRow.spacing = 6
+        mismatchRow.addArrangedSubview(mismatchTextRow)
+        mismatchRow.addArrangedSubview(mismatchActions)
+        mismatchRow.isHidden = true
+
         organizationControls.orientation = .horizontal
         organizationControls.alignment = .firstBaseline
         organizationControls.spacing = 8
@@ -106,24 +194,26 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
         organizationLabel.textColor = BrandPalette.label
         organizationControls.addArrangedSubview(organizationLabel)
         organizationControls.addArrangedSubview(organization)
-        let controls = NSStackView(views: [organizationControls, readButton, connectionActions])
+
+        let controls = NSStackView(views: [organizationControls, readButton])
         controls.orientation = .horizontal
         controls.alignment = .firstBaseline
         controls.spacing = 12
         controls.detachesHiddenViews = true
-        let chrome = InterfaceControls.stack([heading, accountContext, instruction, controls, status], spacing: 8)
+
+        let chrome = InterfaceControls.stack([headingTitle, accountContext, mismatchRow, instruction, passkeyTip, controls, status], spacing: 8)
         chrome.detachesHiddenViews = true
         for component in [chrome, webView] {
             component.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(component)
         }
-        for label in [accountContext, instruction, status] {
-            label.widthAnchor.constraint(equalTo: chrome.widthAnchor).isActive = true
+        for subview in [accountContext, mismatchRow, mismatchTextRow, instruction, passkeyTip, status] as [NSView] {
+            subview.widthAnchor.constraint(equalTo: chrome.widthAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
-            chrome.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            chrome.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            chrome.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 20),
+            chrome.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: BrandPalette.pageHorizontalMargin),
+            chrome.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -BrandPalette.pageHorizontalMargin),
+            chrome.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 16),
             webView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             webView.topAnchor.constraint(equalTo: chrome.bottomAnchor, constant: 12),
@@ -138,24 +228,54 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
         let connected = connectedOrganization != nil
         headingTitle.stringValue = connected ? "API Credits" : "Connect API Credits"
         let intendedAccount = "Claude account: \(InterfaceFormatting.accountIdentity(profile))"
+        let intendedEmail = profile.providerEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentPlatformEmail = platformEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasEmailMismatch = hasDiscoveredAccount
+            && currentPlatformEmail?.isEmpty == false
+            && intendedEmail?.isEmpty == false
+            && currentPlatformEmail?.caseInsensitiveCompare(intendedEmail ?? "") != .orderedSame
+
         if hasDiscoveredAccount {
-            var context = ["Claude Platform login: \(platformEmail ?? "Email unavailable")"]
-            if platformEmail != InterfaceFormatting.accountEmail(profile) { context.append(intendedAccount) }
+            var context = ["Claude Platform login: \(currentPlatformEmail ?? "Email unavailable")"]
+            if !hasEmailMismatch, currentPlatformEmail != InterfaceFormatting.accountEmail(profile) {
+                context.append(intendedAccount)
+            }
             accountContext.stringValue = context.joined(separator: "\n")
-        } else { accountContext.stringValue = intendedAccount }
+        } else {
+            accountContext.stringValue = intendedAccount
+        }
         accountContext.toolTip = accountContext.stringValue
+
+        if hasEmailMismatch, let currentPlatformEmail, let intendedEmail {
+            mismatchLabel.stringValue = "Signed into Claude Platform as \(currentPlatformEmail), which differs from \(intendedEmail)."
+            mismatchRow.isHidden = false
+        } else {
+            mismatchRow.isHidden = true
+        }
+        switchAccountButton.isEnabled = !isFetching
+        keepReturnButton.isEnabled = !isFetching
+
         let discovered = !organizations.isEmpty && !needsSignIn
         instruction.stringValue = discovered
             ? "Choose the organization linked to this Claude account."
-            : "Sign in to Claude Platform below, then choose Continue. Passkeys and security keys do not work here: if Google or Claude asks for one, choose Try another way and use your password or a code."
+            : "Sign in to Claude Platform below, then choose Continue."
+        passkeyTip.isHidden = discovered
         organizationControls.isHidden = !discovered
         organization.isEnabled = discovered && !isFetching
-        if !discovered { readButton.title = "Continue" }
-        else if let connectedOrganization {
+        if !discovered {
+            readButton.title = "Continue"
+            readButton.keyEquivalent = ""
+        } else if let connectedOrganization {
             readButton.title = selectedOrganizationID == connectedOrganization ? "Refresh Credits" : "Switch Organization"
-        } else { readButton.title = "Connect" }
+            readButton.keyEquivalent = ""
+        } else {
+            readButton.title = "Connect"
+            readButton.keyEquivalent = ""
+        }
         readButton.isEnabled = !isFetching && (!discovered || selectedOrganizationID != nil)
         reloadItem.isEnabled = !isFetching
+        openBillingItem.isEnabled = true
+        disconnectSeparator.isHidden = !connected
         disconnectItem.isHidden = !connected
         disconnectItem.isEnabled = connected && !isFetching
         detailsItem.isEnabled = statusDetail != nil
@@ -171,6 +291,10 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
 
     @objc private func selectOrganization(_ sender: Any?) { updateControls() }
 
+    @objc private func openBillingInBrowser(_ sender: Any?) {
+        NSWorkspace.shared.open(billingURL)
+    }
+
     @objc private func showDetails(_ sender: Any?) {
         guard let statusDetail, let window = view.window else { return }
         let alert = NSAlert()
@@ -178,6 +302,45 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
         alert.informativeText = statusDetail
         alert.addButton(withTitle: "Done")
         alert.beginSheetModal(for: window)
+    }
+
+    @objc private func signInAsDifferentAccount(_ sender: Any?) {
+        guard !isFetching else { return }
+        isFetching = true
+        updateControls()
+        setStatus("Clearing saved Claude Platform session…")
+        let dataStore = webView.configuration.websiteDataStore
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isFetching = false
+                self.organizations = []
+                self.needsSignIn = true
+                self.hasDiscoveredAccount = false
+                self.platformEmail = nil
+                self.setStatus("")
+                self.webView.isHidden = false
+                self.webView.load(URLRequest(url: self.billingURL))
+                self.updateControls()
+            }
+        }
+    }
+
+    @objc private func keepAndReturn(_ sender: Any?) {
+        onBack?()
+    }
+
+    @objc func showPreviousPeriod(_ sender: Any?) {
+        guard isPaneVisible else { return }
+        backToAccount(sender)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(showPreviousPeriod(_:)) {
+            return isPaneVisible
+        }
+        return true
     }
 
     func presentPane() {
@@ -188,6 +351,7 @@ final class ClaudePlatformViewController: NSViewController, WKNavigationDelegate
         isPaused = false
         webView.isHidden = false
         updateControls()
+        onToolbarStateChange?()
         if !isFetching, !wasVisible { webView.load(URLRequest(url: billingURL)) }
     }
 

@@ -44,7 +44,9 @@ enum StatusItemImage {
     }()
 
     static func render(_ summary: StatusItemSummary, appearance: NSAppearance) -> NSImage {
-        guard summary.appearance != nil else { return render(summary, colors: nil) }
+        guard summary.appearance != nil, summary.readings.contains(where: { $0.level != nil }) else {
+            return render(summary, colors: nil)
+        }
         var image = NSImage()
         appearance.performAsCurrentDrawingAppearance {
             image = render(summary, colors: summary.readings.map { $0.level.map(color) ?? .labelColor })
@@ -54,7 +56,7 @@ enum StatusItemImage {
 
     private static func color(_ level: QuotaLevel) -> NSColor {
         switch level {
-        case .useSoon: .controlAccentColor
+        case .useSoon: BrandPalette.markBlue
         case .low: StateSymbolColor.warning
         case .almostOut, .limitReached: StateSymbolColor.critical
         }
@@ -74,9 +76,12 @@ enum StatusItemImage {
         let width = sizes.reduce(0) { $0 + iconSize + valueSpacing + ceil($1.width) }
             + CGFloat(max(0, labels.count - 1)) * providerSpacing
             + (summary.isStale ? 5 + ceil(indicatorSize.width) : 0)
+        let pixelWidth = max(1, Int(ceil(width)))
+        let pixelHeight = Int(height)
+        let baselineY = round((height - font.capHeight) * 1.0) / 2
         let image = NSImage(size: NSSize(width: width, height: height))
         for scale in [1, 2] {
-            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width) * scale, pixelsHigh: Int(height) * scale,
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixelWidth * scale, pixelsHigh: pixelHeight * scale,
                                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
             bitmap.size = image.size
@@ -84,6 +89,8 @@ enum StatusItemImage {
             guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { continue }
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = context
+            context.imageInterpolation = .high
+            context.shouldAntialias = true
             var x: CGFloat = 0
             for (index, reading) in summary.readings.enumerated() {
                 let iconRect = NSRect(x: x, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
@@ -95,11 +102,15 @@ enum StatusItemImage {
                 x += iconSize + valueSpacing
                 var labelAttributes = attributes
                 labelAttributes[.foregroundColor] = colors?[index] ?? neutral
-                (labels[index] as NSString).draw(at: NSPoint(x: x, y: floor((height - sizes[index].height) / 2)), withAttributes: labelAttributes)
-                x += ceil(sizes[index].width) + providerSpacing
+                let labelWidth = ceil(sizes[index].width)
+                (labels[index] as NSString).draw(with: NSRect(x: x, y: baselineY, width: labelWidth, height: height),
+                                                 options: [], attributes: labelAttributes, context: nil)
+                x += labelWidth + providerSpacing
             }
             if summary.isStale {
-                ("!" as NSString).draw(at: NSPoint(x: width - ceil(indicatorSize.width), y: floor((height - indicatorSize.height) / 2)), withAttributes: attributes)
+                let indicatorWidth = ceil(indicatorSize.width)
+                ("!" as NSString).draw(with: NSRect(x: width - indicatorWidth, y: baselineY, width: indicatorWidth, height: height),
+                                       options: [], attributes: attributes, context: nil)
             }
             NSGraphicsContext.restoreGraphicsState()
             image.addRepresentation(bitmap)

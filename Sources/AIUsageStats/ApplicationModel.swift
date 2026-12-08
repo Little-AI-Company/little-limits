@@ -26,6 +26,7 @@ final class ApplicationModel {
     private(set) var manualCredits: [UUID: [CreditBalance]] = [:]
     private(set) var pendingManualCredits: [UUID: [CreditBalance]] = [:]
     private(set) var awaitingCodexSignIns: Set<UUID> = []
+    private(set) var localDiscovery: LocalAccountDiscovery?
     let historyDatabase: HistoryDatabase?
     let historyDatabaseError: String?
     private(set) var cachedModelMetrics: ModelMetricsReport?
@@ -33,6 +34,7 @@ final class ApplicationModel {
     private var logIngestion: Task<Void, Never>?
     private var modelMetricsWarmup: Task<Void, Never>?
     private var digestWrite: Task<Void, Never>?
+    private var localDiscoveryTask: Task<Void, Never>?
     var onChange: (() -> Void)?
     var onError: ((String) -> Void)?
     var onLoginCommand: ((String, UUID) -> Bool)?
@@ -42,12 +44,14 @@ final class ApplicationModel {
     var onRefreshFinished: (() -> Void)?
     private var refreshTask: Task<Void, Never>?
     private var codexSignInWaits: [UUID: Task<Void, Never>] = [:]
+    private var pendingCodexLoginCommands: [UUID: String] = [:]
     private var refreshRequested = false
     private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
     private var claudeAuthorizationID: UUID?
     private var hasPresentedDemoLoadError = false
     var isSigningInClaude: Bool { claudeAuthorizationID != nil }
     var hasAccountLoadFailure: Bool { profiles.isEmpty && message != nil }
+    var canEditAccountMetadata: Bool { !isDemo && !isChangingAccounts }
 
     init(isDemo: Bool) {
         self.isDemo = isDemo
@@ -188,7 +192,7 @@ final class ApplicationModel {
     private var chosenMenuBarAccountIDs: Set<UUID>?
     private var legacyMenuBarHiddenAccountIDs: Set<UUID>
     private static let menuBarUseFirstKey = "MenuBarUseFirst"
-    private var menuBarPrefersUseFirst: Bool
+    private(set) var menuBarPrefersUseFirst: Bool
     private static let menuBarColorsLowNumbersKey = "MenuBarColorsLowNumbers"
     private(set) var menuBarColorsLowNumbers: Bool
     private static let googleSupportEnabledKey = "GoogleSupportEnabled"
@@ -210,6 +214,7 @@ final class ApplicationModel {
             Task { await load() }
         } else {
             if enabled { ingestLogs() }
+            if localDiscovery != nil || profiles.isEmpty { refreshLocalDiscovery() }
             onChange?()
         }
     }
@@ -311,6 +316,7 @@ final class ApplicationModel {
             writeLimitsDigest()
             warmModelMetrics()
             if googleSupportEnabled { ingestLogs() }
+            if profiles.isEmpty { refreshLocalDiscovery() }
         } catch {
             message = "Could not load accounts: \(error.localizedDescription)"
         }
@@ -405,6 +411,88 @@ final class ApplicationModel {
         waiters.forEach { $0.resume() }
     }
 
+    func refreshLocalDiscovery() {
+        guard !isDemo else { return }
+        localDiscoveryTask?.cancel()
+        let includeGoogle = googleSupportEnabled
+        localDiscoveryTask = Task { [weak self, service] in
+            let discovery = await service.discoverLocalSetups(includeGoogle: includeGoogle)
+            guard let self, !Task.isCancelled else { return }
+            self.localDiscovery = discovery
+            self.localDiscoveryTask = nil
+            self.onChange?()
+        }
+    }
+
+    func importCodexUsingCurrentLogin(customLabel: String? = nil) {
+        guard !isDemo, !isChangingAccounts, !isRefreshing else { return }
+        isChangingAccounts = true
+        onChange?()
+        Task { [weak self, service] in
+            guard let self else { return }
+            var addedID: UUID?
+            do {
+                let profile = try await service.createCodexProfileUsingCurrentLogin(label: "Codex Account", customLabel: customLabel)
+                addedID = profile.id
+                await load()
+                completedAccountChanges += 1
+            } catch {
+                onError?(error.localizedDescription)
+            }
+            isChangingAccounts = false
+            if localDiscovery != nil { refreshLocalDiscovery() }
+            onChange?()
+            if let addedID { onShowAccount?(addedID) }
+        }
+    }
+
+    func importCodexSeparately(customLabel: String? = nil) {
+        guard !isDemo, !isChangingAccounts, !isRefreshing else { return }
+        isChangingAccounts = true
+        onChange?()
+        Task { [weak self, service] in
+            guard let self else { return }
+            do {
+                let profile = try await service.createCodexProfile(label: "Codex Account", customLabel: customLabel)
+                let command = try await service.codexLoginCommand(accountID: profile.id)
+                await load()
+                openCodexLogin(command: command, accountID: profile.id)
+            } catch {
+                onError?(error.localizedDescription)
+            }
+            isChangingAccounts = false
+            if localDiscovery != nil { refreshLocalDiscovery() }
+            onChange?()
+        }
+    }
+
+    func importGoogle(directory: URL, customLabel: String? = nil) {
+        guard !isDemo, !isChangingAccounts, !isRefreshing else { return }
+        isChangingAccounts = true
+        onChange?()
+        Task { [weak self, service] in
+            guard let self else { return }
+            var addedID: UUID?
+            do {
+                let profile = try await service.importAntigravityCLI(label: "Google Account",
+                                                                     configurationURL: directory,
+                                                                     customLabel: customLabel)
+                addedID = profile.id
+                await load()
+                completedAccountChanges += 1
+            } catch {
+                onError?(error.localizedDescription)
+            }
+            isChangingAccounts = false
+            if localDiscovery != nil { refreshLocalDiscovery() }
+            onChange?()
+            if let addedID {
+                onShowAccount?(addedID)
+                refreshAccount(addedID)
+            }
+        }
+    }
+
     func importAccount(provider: Provider, label: String, configurationURL: URL? = nil) {
         if provider == .codex {
             guard !isDemo, !isChangingAccounts, !isRefreshing else { return }
@@ -490,7 +578,7 @@ final class ApplicationModel {
             isAllowingKeychainAccess = false
             onChange?()
             if let failure { onError?(failure.localizedDescription) }
-            else { refresh() }
+            else { refreshAccount(id) }
         }
     }
 
@@ -510,9 +598,31 @@ final class ApplicationModel {
 
     func isAwaitingCodexSignIn(_ id: UUID) -> Bool { awaitingCodexSignIns.contains(id) }
 
+    func pendingCodexLoginCommand(for id: UUID) -> String? { pendingCodexLoginCommands[id] }
+
+    func reopenCodexLoginTerminal(for id: UUID) {
+        if let command = pendingCodexLoginCommands[id] {
+            _ = onLoginCommand?(command, id)
+        } else {
+            signInCodex(id)
+        }
+    }
+
+    func cancelCodexSignIn(id: UUID, removeIfUnread: Bool) {
+        cancelCodexSignInWait(id)
+        if removeIfUnread,
+           let profile = profiles.first(where: { $0.id == id }),
+           profile.providerAccountID == nil {
+            removeAccount(id)
+        } else {
+            onChange?()
+        }
+    }
+
     private func openCodexLogin(command: String, accountID id: UUID) {
         guard onLoginCommand?(command, id) == true else { return }
         cancelCodexSignInWait(id)
+        pendingCodexLoginCommands[id] = command
         awaitingCodexSignIns.insert(id)
         onChange?()
         codexSignInWaits[id] = Task { [weak self, service] in
@@ -520,6 +630,7 @@ final class ApplicationModel {
             guard let self, !Task.isCancelled else { return }
             codexSignInWaits[id] = nil
             awaitingCodexSignIns.remove(id)
+            pendingCodexLoginCommands[id] = nil
             switch outcome {
             case .signedIn(let snapshot):
                 snapshots[id] = snapshot
@@ -539,20 +650,26 @@ final class ApplicationModel {
     private func cancelCodexSignInWait(_ id: UUID) {
         codexSignInWaits.removeValue(forKey: id)?.cancel()
         awaitingCodexSignIns.remove(id)
+        pendingCodexLoginCommands[id] = nil
     }
 
     func cancelCodexSignInWaits() {
         for id in Array(codexSignInWaits.keys) { cancelCodexSignInWait(id) }
     }
 
-    func prepareClaudeSignIn(existingProfileID: UUID?, label: String) async throws -> ClaudeAuthorizationRequest {
+    func prepareClaudeSignIn(for profileID: UUID? = nil, customLabel: String? = nil) async throws -> ClaudeAuthorizationRequest {
+        try await prepareClaudeSignIn(existingProfileID: profileID, label: "Claude Account", customLabel: customLabel)
+    }
+
+    func prepareClaudeSignIn(existingProfileID: UUID?, label: String, customLabel: String? = nil) async throws -> ClaudeAuthorizationRequest {
         guard !isDemo, !isChangingAccounts, !isRefreshing else {
             throw UsageError.providerFailure("Wait for the current account operation to finish, then try again.")
         }
         isChangingAccounts = true
         onChange?()
         do {
-            let request = try await service.prepareClaudeSignIn(existingProfileID: existingProfileID, label: label)
+            let request = try await service.prepareClaudeSignIn(existingProfileID: existingProfileID, label: label,
+                                                                customLabel: customLabel)
             claudeAuthorizationID = request.id
             onChange?()
             return request
@@ -588,8 +705,29 @@ final class ApplicationModel {
         onChange?()
     }
 
+    func renameAccount(id: UUID, customLabel: String?) {
+        guard canEditAccountMetadata,
+              profiles.contains(where: { $0.id == id }) else { return }
+        isChangingAccounts = true
+        onChange?()
+        Task { [weak self, service] in
+            do {
+                let updated = try await service.renameAccount(id: id, label: customLabel)
+                guard let self else { return }
+                if let index = profiles.firstIndex(where: { $0.id == id }) {
+                    profiles[index] = updated
+                }
+                writeLimitsDigest()
+            } catch {
+                self?.onError?(error.localizedDescription)
+            }
+            self?.isChangingAccounts = false
+            self?.onChange?()
+        }
+    }
+
     func moveAccount(id: UUID, toIndex index: Int) {
-        guard !isDemo, !isChangingAccounts, !isRefreshing,
+        guard canEditAccountMetadata,
               let source = profiles.firstIndex(where: { $0.id == id }) else { return }
         let destination = min(max(index, 0), profiles.count - 1)
         guard destination != source else { return }
@@ -608,6 +746,7 @@ final class ApplicationModel {
     }
 
     func removeAccount(_ id: UUID) {
+        cancelCodexSignInWait(id)
         changeAccounts { service in try await service.removeAccount(id: id) }
     }
 
@@ -658,6 +797,7 @@ final class ApplicationModel {
             }
             guard let self else { return }
             self.isChangingAccounts = false
+            if self.localDiscovery != nil { self.refreshLocalDiscovery() }
             self.onChange?()
             self.refreshIfNeeded()
         }

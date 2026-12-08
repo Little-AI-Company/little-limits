@@ -91,11 +91,13 @@ final class UsageCalendarView: NSView {
         }
         let models = HomeInterfaceFormatting.calendarEvents(events, days: period.days, now: now, calendar: calendar)
         let todayIndex = period.days.firstIndex { calendar.isDate($0, inSameDayAs: now) }
+        let todayStart = calendar.startOfDay(for: now)
         let next = CalendarSnapshot(days: period.days,
                                    events: models,
                                    weekdayTitles: HomeInterfaceFormatting.weekdayTitles(days: period.days, calendar: calendar),
                                    weekdayHelp: Self.weekdayHelp(days: period.days, calendar: calendar),
                                    todayIndex: todayIndex,
+                                   todayStart: todayStart,
                                    anchor: anchor,
                                    limitToAnchorMonth: mode == .month,
                                    minimumRowHeight: mode == .twoWeeks ? CalendarMetrics.twoWeekRow : CalendarMetrics.monthRow,
@@ -110,7 +112,7 @@ final class UsageCalendarView: NSView {
         weekdayHeader.apply(titles: next.weekdayTitles, help: next.weekdayHelp)
         grid.apply(days: period.days, events: models, calendar: calendar, anchor: anchor,
                    limitToAnchorMonth: next.limitToAnchorMonth, minimumRowHeight: next.minimumRowHeight,
-                   todayIndex: todayIndex)
+                   todayIndex: todayIndex, todayStart: todayStart)
         grid.updateEmphasis(selected: selectedEventID)
         invalidateIntrinsicContentSize()
         needsLayout = true
@@ -197,6 +199,7 @@ private struct CalendarSnapshot: Equatable {
     var weekdayTitles: [String]
     var weekdayHelp: [String]
     var todayIndex: Int?
+    var todayStart: Date
     var anchor: Date
     var limitToAnchorMonth: Bool
     var minimumRowHeight: CGFloat
@@ -272,12 +275,9 @@ private final class CalendarWeekdayHeader: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        BrandPalette.separator.setStroke()
-        let line = NSBezierPath()
-        line.move(to: NSPoint(x: 0, y: 0.5))
-        line.line(to: NSPoint(x: bounds.width, y: 0.5))
-        line.lineWidth = 1
-        line.stroke()
+        let pixel = 1.0 / (window?.backingScaleFactor ?? 2.0)
+        BrandPalette.separator.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: pixel).fill()
     }
 }
 
@@ -295,6 +295,7 @@ private final class CalendarGridView: NSView {
     private var limitToAnchorMonth = false
     private var minimumRowHeight: CGFloat = CalendarMetrics.twoWeekRow
     private var todayIndex: Int?
+    private var todayStart = Date.distantPast
     private var dateLabels: [NSTextField] = []
     private var monthLabels: [NSTextField] = []
     private var buttons: [String: UsageEventButton] = [:]
@@ -319,7 +320,7 @@ private final class CalendarGridView: NSView {
     func button(for eventID: String) -> UsageEventButton? { buttons[eventID] }
 
     func apply(days: [Date], events: [HomeCalendarEventModel], calendar: Calendar, anchor: Date,
-               limitToAnchorMonth: Bool, minimumRowHeight: CGFloat, todayIndex: Int?) {
+               limitToAnchorMonth: Bool, minimumRowHeight: CGFloat, todayIndex: Int?, todayStart: Date) {
         let focusedID = window?.firstResponder as? UsageEventButton
         self.days = days
         self.events = events
@@ -328,6 +329,7 @@ private final class CalendarGridView: NSView {
         self.limitToAnchorMonth = limitToAnchorMonth
         self.minimumRowHeight = minimumRowHeight
         self.todayIndex = todayIndex
+        self.todayStart = todayStart
         eventsByDay = Array(repeating: [], count: days.count)
         for event in events where eventsByDay.indices.contains(event.dayIndex) {
             eventsByDay[event.dayIndex].append(event)
@@ -409,26 +411,22 @@ private final class CalendarGridView: NSView {
         guard bounds.width > 1, !days.isEmpty else { return }
         let width = bounds.width
         let columnWidth = width / 7
-        let path = NSBezierPath()
-        path.lineWidth = 1
-        for column in 0...7 {
-            let x = min(CGFloat(column) * columnWidth, width) + (column == 7 ? -0.5 : 0.5)
-            path.move(to: NSPoint(x: x, y: 0))
-            path.line(to: NSPoint(x: x, y: contentHeight))
+        let pixel = 1.0 / (window?.backingScaleFactor ?? 2.0)
+        BrandPalette.separator.setFill()
+        for column in 1..<7 {
+            let x = (CGFloat(column) * columnWidth / pixel).rounded() * pixel
+            NSRect(x: x, y: 0, width: pixel, height: contentHeight).fill()
         }
-        var y: CGFloat = 0.5
-        path.move(to: NSPoint(x: 0, y: y))
-        path.line(to: NSPoint(x: width, y: y))
+        var y: CGFloat = 0
         for week in 0..<weekCount {
             y += rowHeight(week)
-            let lineY = min(y, contentHeight) - 0.5
-            path.move(to: NSPoint(x: 0, y: lineY))
-            path.line(to: NSPoint(x: width, y: lineY))
+            if week < weekCount - 1 {
+                let lineY = (min(y, contentHeight) / pixel).rounded() * pixel - pixel
+                NSRect(x: 0, y: lineY, width: width, height: pixel).fill()
+            }
         }
-        BrandPalette.separator.setStroke()
-        path.stroke()
+        NSRect(x: 0, y: max(0, contentHeight - pixel), width: width, height: pixel).fill()
         if let todayIndex, days.indices.contains(todayIndex) {
-            let columnWidth = bounds.width / 7
             let circle = todayBadgeRect(todayIndex, columnWidth: columnWidth)
             BrandPalette.accentFill.setFill()
             NSBezierPath(ovalIn: circle).fill()
@@ -503,10 +501,11 @@ private final class CalendarGridView: NSView {
     private func applyDateColors() {
         for index in days.indices {
             let outside = limitToAnchorMonth && !calendar.isDate(days[index], equalTo: anchor, toGranularity: .month)
+            let isPast = calendar.startOfDay(for: days[index]) < todayStart
             if index == todayIndex {
                 dateLabels[index].textColor = BrandPalette.labelOnAccent
             } else {
-                dateLabels[index].textColor = outside ? BrandPalette.secondaryLabel : BrandPalette.label
+                dateLabels[index].textColor = (outside || isPast) ? BrandPalette.secondaryLabel : BrandPalette.label
             }
             monthLabels[index].textColor = BrandPalette.secondaryLabel
         }
@@ -589,10 +588,12 @@ private final class UsageEventButton: NSButton {
     private static let timeFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
     private static let scopeFont = NSFont.systemFont(ofSize: 12)
     private static let detailFont = NSFont.systemFont(ofSize: 11)
-    private static let verticalPadding: CGFloat = 3
+    private static let verticalPadding: CGFloat = 4
     private static let lineSpacing: CGFloat = 1
-    private static let leadingInset: CGFloat = 4
-    private static let trailingInset: CGFloat = 3
+    private static let stripeWidth: CGFloat = 2
+    private static let stripeLeading: CGFloat = 2
+    private static let leadingInset: CGFloat = 7
+    private static let trailingInset: CGFloat = 4
     private static let iconSize: CGFloat = 14
     private static let iconGap: CGFloat = 4
 
@@ -601,6 +602,7 @@ private final class UsageEventButton: NSButton {
 
     static let preferredHeight = verticalPadding * 2 + firstLineHeight + lineSpacing + secondLineHeight
 
+    private let stripeLayer = CALayer()
     private let icon = HomePassImageView()
     private let timeField = UsageEventButton.lineField(font: timeFont)
     private let scopeField = UsageEventButton.lineField(font: scopeFont)
@@ -620,6 +622,8 @@ private final class UsageEventButton: NSButton {
         imagePosition = .noImage
         focusRingType = .exterior
         wantsLayer = true
+        stripeLayer.cornerRadius = Self.stripeWidth / 2
+        layer?.addSublayer(stripeLayer)
         target = self
         action = #selector(activate(_:))
         icon.imageScaling = .scaleProportionallyDown
@@ -665,6 +669,13 @@ private final class UsageEventButton: NSButton {
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if stripeLayer.superlayer !== layer {
+            layer?.addSublayer(stripeLayer)
+        }
+        stripeLayer.frame = NSRect(x: Self.stripeLeading, y: 3, width: Self.stripeWidth, height: max(0, bounds.height - 6))
+        CATransaction.commit()
         let top = Self.verticalPadding
         let trailing = bounds.width - Self.trailingInset
         let firstHeight = Self.firstLineHeight
@@ -772,12 +783,22 @@ private final class UsageEventButton: NSButton {
     private func refreshColors() {
         guard let model else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let fill: NSColor? = selected ? BrandPalette.selectedContentBackground
-                : hovered ? BrandPalette.fill : nil
+            let fill: NSColor = selected
+                ? BrandPalette.selectedContentBackground
+                : hovered ? BrandPalette.selectedContentBackground.withAlphaComponent(0.65) : BrandPalette.fill
+            let stripeColor: NSColor
+            if model.tone != .neutral {
+                stripeColor = model.tone.symbolColor
+            } else if model.isWeekly {
+                stripeColor = BrandPalette.accentFill
+            } else {
+                stripeColor = BrandPalette.tertiaryLabel
+            }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            layer?.cornerRadius = fill == nil ? 0 : 5
-            layer?.backgroundColor = fill?.cgColor
+            layer?.cornerRadius = 4
+            layer?.backgroundColor = fill.cgColor
+            stripeLayer.backgroundColor = stripeColor.cgColor
             CATransaction.commit()
             for field in [timeField, scopeField] { field.textColor = BrandPalette.label }
             for field in [remainingField, identityField] { field.textColor = BrandPalette.secondaryLabel }

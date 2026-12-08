@@ -9,9 +9,12 @@ enum UsageMenu {
         let timing: String
         let detail: String
         var tone: HomeReadingTone = .neutral
+        var customSymbol: (name: String, color: NSColor, description: String)?
+        var targetAccountID: UUID?
     }
 
     private enum AccountState {
+        case keychainAccessNeeded
         case signInRequired
         case unavailable
         case stale(lastRead: Date?)
@@ -19,6 +22,7 @@ enum UsageMenu {
 
         var text: String {
             switch self {
+            case .keychainAccessNeeded: "Keychain access needed"
             case .signInRequired: "Sign-in required"
             case .unavailable: "Unavailable"
             case .stale(let lastRead): "Stale" + (lastRead.map { " · last read \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
@@ -28,6 +32,7 @@ enum UsageMenu {
 
         var symbolName: String {
             switch self {
+            case .keychainAccessNeeded: "key.fill"
             case .signInRequired: "person.crop.circle.badge.exclamationmark.fill"
             case .unavailable: "exclamationmark.circle"
             case .stale, .observationTimeUnknown: "clock"
@@ -36,7 +41,7 @@ enum UsageMenu {
 
         var symbolColor: NSColor {
             switch self {
-            case .signInRequired: BrandPalette.destructive
+            case .keychainAccessNeeded, .signInRequired: BrandPalette.destructive
             case .unavailable, .stale, .observationTimeUnknown: BrandPalette.secondaryLabel
             }
         }
@@ -62,9 +67,9 @@ enum UsageMenu {
     static func accountItems(profiles: [AccountProfile], snapshots: [UUID: AccountSnapshot],
                              consoleMessages: [UUID: String], now: Date,
                              target: AnyObject, homeAction: Selector, openAction: Selector, reconnectAction: Selector,
-                             refreshAction: Selector) -> [NSMenuItem] {
+                             refreshAction: Selector, allowKeychainAction: Selector? = nil) -> [NSMenuItem] {
         let font = NSFont.menuFont(ofSize: 0)
-        let valueFont = NSFont.systemFont(ofSize: font.pointSize, weight: .semibold)
+        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .semibold)
         let overview = UsageOverview(profiles: profiles, snapshots: snapshots, now: now)
         let totals = overview.providers.filter { $0.accountCount > 1 }.map { provider in
             (provider: provider.provider, metrics: totalMetrics(provider, overview: overview, now: now))
@@ -85,8 +90,14 @@ enum UsageMenu {
             item.target = target
             item.representedObject = accountID
             item.toolTip = metric.detail
-            item.setImage(stateImage(metric.tone.symbolName, color: metric.tone.symbolColor, description: metric.tone.word))
-            if let word = metric.tone.word {
+            if let custom = metric.customSymbol {
+                item.setImage(stateImage(custom.name, color: custom.color, description: custom.description))
+            } else {
+                item.setImage(stateImage(metric.tone.symbolName, color: metric.tone.symbolColor, description: metric.tone.word))
+            }
+            if let word = metric.customSymbol?.description ?? metric.tone.word,
+               word.lowercased() != metric.label.lowercased(),
+               word.lowercased() != metric.value.lowercased() {
                 item.setAccessibilityLabel("\(metric.label), \(metric.value), \(word)\(metric.timing.isEmpty ? "" : ", \(metric.timing)")")
             }
             let title = NSMutableAttributedString(string: metric.label + "\t", attributes: [.font: font])
@@ -104,7 +115,10 @@ enum UsageMenu {
             heading.image = ProviderIcons.images[total.provider]
             if #available(macOS 27, *) { heading.preferredImageVisibility = .visible }
             items.append(heading)
-            items += total.metrics.map { readingItem($0, action: homeAction, accountID: nil) }
+            items += total.metrics.map { metric in
+                let action = metric.targetAccountID != nil ? openAction : homeAction
+                return readingItem(metric, action: action, accountID: metric.targetAccountID)
+            }
             items.append(.separator())
         }
         for (index, profile) in profiles.enumerated() {
@@ -118,7 +132,7 @@ enum UsageMenu {
             if #available(macOS 27, *) { heading.preferredImageVisibility = .visible }
             heading.toolTip = [email == name ? nil : email, observation, snapshot?.detail].compactMap { $0 }.joined(separator: "\n")
             items.append(heading)
-            let state = snapshot.flatMap { accountState($0, now: now) }
+            let state = snapshot.flatMap { accountState($0, profile: profile, now: now) }
                 ?? ((snapshot?.windows ?? []).isEmpty ? .unavailable : nil)
             if let state {
                 let item = stateLine(state.text, detail: [observation, snapshot?.detail].compactMap { $0 }.joined(separator: "\n"),
@@ -135,6 +149,9 @@ enum UsageMenu {
             if state != nil || consoleMessages[profile.id] != nil {
                 let reconnectable = profile.source != .codexDefaultLogin
                 let (title, action, help): (String, Selector, String?) = switch state {
+                case .keychainAccessNeeded:
+                    ("Allow Keychain Access…", allowKeychainAction ?? openAction,
+                     "Read the saved credential from Keychain without signing in again.")
                 case .signInRequired where reconnectable: ("Reconnect…", reconnectAction, nil)
                 case .signInRequired: ("Refresh", refreshAction, "Sign in to the Codex CLI in Terminal, then choose Refresh.")
                 case .unavailable, .stale: ("Refresh", refreshAction, "Read this account's usage again")
@@ -156,7 +173,11 @@ enum UsageMenu {
         let names = Dictionary(uniqueKeysWithValues: overview.accounts.map { ($0.id, "\($0.profile.provider.title) \($0.shortIdentity)") })
         func isShared(_ pool: QuotaPool) -> Bool { pool.countedAccountIDs.count + pool.unknownAccountIDs.count > 1 }
         guard isShared(provider.weekly) else { return [] }
-        var metrics = ([provider.weekly] + provider.scopedWeekly.filter(isShared)).map { pool in
+        var metrics: [Metric] = []
+        if let useFirst = useFirstMetric(provider: provider.provider, overview: overview, now: now) {
+            metrics.append(useFirst)
+        }
+        metrics += ([provider.weekly] + provider.scopedWeekly.filter(isShared)).map { pool in
             Metric(label: HomeInterfaceFormatting.poolLabel(pool), value: HomeInterfaceFormatting.poolValue(pool),
                    timing: HomeInterfaceFormatting.poolUnknownText(pool) ?? "", detail: HomeInterfaceFormatting.poolHelp(pool, names: names))
         }
@@ -165,6 +186,38 @@ enum UsageMenu {
         if case .reset(let next) = provider.nextReset { timing = "in \(UsageFormatting.countdown(to: next.resetsAt, now: now))" } else { timing = "" }
         metrics.append(Metric(label: "Next reset", value: reset.value, timing: timing, detail: reset.help))
         return metrics
+    }
+
+    private static func useFirstMetric(provider: Provider, overview: UsageOverview, now: Date) -> Metric? {
+        let pick = UseNowRule.pick(provider: provider, accounts: overview.accounts, now: now, calendar: .current)
+        switch pick.outcome {
+        case .picked:
+            let account = pick.pickedAccount(in: overview.accounts)
+            let value = account?.shortIdentity ?? pick.shortLabel ?? ""
+            guard !value.isEmpty else { return nil }
+            let timing: String
+            if let weekly = account?.snapshot?.currentWindows.first(where: { $0.role == .weekly }),
+               let used = weekly.utilizationPercent, used.isFinite {
+                let remaining = "\(RemainingPercentText.format(max(0, 100 - used))) left"
+                if let resetsAt = weekly.resetsAt, resetsAt > now {
+                    timing = "\(remaining) · resets in \(UsageFormatting.countdown(to: resetsAt, now: now))"
+                } else {
+                    timing = remaining
+                }
+            } else {
+                timing = ""
+            }
+            let detail = pick.runnerUp.map { "\(pick.reason)\nNext up: \($0)." } ?? pick.reason
+            return Metric(label: "Use first", value: value, timing: timing, detail: detail,
+                          customSymbol: ("arrow.right.circle.fill", BrandPalette.markBlue, "Use first"),
+                          targetAccountID: account?.id)
+        case .noneUsable:
+            let timing = pick.usableAt.map { "Usable in \(UsageFormatting.countdown(to: $0, now: now))" } ?? ""
+            return Metric(label: "Use first", value: "None usable", timing: timing, detail: pick.reason,
+                          customSymbol: ("exclamationmark.octagon.fill", BrandPalette.destructive, "None usable"))
+        case .noAccounts:
+            return nil
+        }
     }
 
     private static func accountMetrics(profile: AccountProfile, snapshot: AccountSnapshot?, now: Date) -> [Metric] {
@@ -215,7 +268,10 @@ enum UsageMenu {
         credit.amount == nil && !credit.isUnlimited && credit.status == nil && credit.asOf == nil && credit.source != .manual
     }
 
-    private static func accountState(_ snapshot: AccountSnapshot, now: Date) -> AccountState? {
+    private static func accountState(_ snapshot: AccountSnapshot, profile: AccountProfile, now: Date) -> AccountState? {
+        if profile.source == .claudeOAuth, snapshot.needsKeychainPermission {
+            return .keychainAccessNeeded
+        }
         switch snapshot.state {
         case .authenticationRequired: return .signInRequired
         case .unavailable: return snapshot.windows.isEmpty ? nil : .unavailable
