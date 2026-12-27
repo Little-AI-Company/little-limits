@@ -111,7 +111,33 @@ enum ClaudeKeychainAccess {
 }
 
 struct ClaudeKeychainStore: ClaudeCredentialStore {
-    private let service = "AI Usage Stats Claude OAuth"
+    static let releaseService = "AI Usage Stats Claude OAuth"
+    static let developmentService = "AI Usage Stats Claude OAuth.dev"
+
+    let service: String
+
+    init(service: String = Self.defaultService()) {
+        self.service = service
+    }
+
+    static func defaultService(bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+                               isDebug: Bool = isDebugBuild) -> String {
+        guard !isDebug,
+              let bundleIdentifier,
+              !bundleIdentifier.isEmpty,
+              !bundleIdentifier.hasSuffix(".dev") else {
+            return developmentService
+        }
+        return releaseService
+    }
+
+    private static var isDebugBuild: Bool {
+        #if DEBUG
+        true
+        #else
+        false
+        #endif
+    }
 
     private func query(accountID: UUID, allowInteraction: Bool) -> [String: Any] {
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,

@@ -30,3 +30,15 @@ import Testing
         #expect(allowed.boolValue == original.boolValue)
     }
 }
+
+@Test func keychainServiceSeparatesDevelopmentFromReleaseBuilds() {
+    #expect(ClaudeKeychainStore.defaultService(bundleIdentifier: "com.parkerrex.ai-usage-stats", isDebug: false)
+        == ClaudeKeychainStore.releaseService)
+    #expect(ClaudeKeychainStore.defaultService(bundleIdentifier: "com.parkerrex.ai-usage-stats.dev", isDebug: false)
+        == ClaudeKeychainStore.developmentService)
+    #expect(ClaudeKeychainStore.defaultService(bundleIdentifier: "com.parkerrex.ai-usage-stats", isDebug: true)
+        == ClaudeKeychainStore.developmentService)
+    #expect(ClaudeKeychainStore.defaultService(bundleIdentifier: nil, isDebug: false)
+        == ClaudeKeychainStore.developmentService)
+    #expect(ClaudeKeychainStore.developmentService != ClaudeKeychainStore.releaseService)
+}

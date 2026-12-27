@@ -66,12 +66,17 @@ install -m 755 "$binary_directory/AIUsageStats" "$application/Contents/MacOS/AIU
 install -m 755 "$binary_directory/UsageCapture" "$application/Contents/MacOS/UsageCapture"
 install -m 755 "$binary_directory/little-limits" "$application/Contents/Helpers/little-limits"
 cp Resources/Info.plist "$application/Contents/Info.plist"
+bundle_identifier="$(plutil -extract CFBundleIdentifier raw Resources/Info.plist)"
+if [[ "$distribution" != 1 ]]; then
+    bundle_identifier="${bundle_identifier%.dev}.dev"
+fi
 xcrun actool "$repository_directory/Resources/AppIcon.icon" --compile "$application/Contents/Resources" \
     --output-partial-info-plist "$temporary_directory/AppIcon.plist" --app-icon AppIcon --include-all-app-icons \
     --target-device mac --minimum-deployment-target 14.0 --platform macosx >/dev/null
 cp Resources/AppIconNight.icns "$application/Contents/Resources/"
 cp LICENSE "$application/Contents/Resources/LICENSE.txt"
 cp -R "$binary_directory/AIUsageStats_AIUsageStats.bundle" "$application/Contents/Resources/AIUsageStats_AIUsageStats.bundle"
+plutil -replace CFBundleIdentifier -string "$bundle_identifier" "$application/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$application/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$build_number" "$application/Contents/Info.plist"
 plutil -lint "$application/Contents/Info.plist"
