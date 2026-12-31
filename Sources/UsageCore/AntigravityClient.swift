@@ -187,39 +187,44 @@ actor AntigravityClient {
         let resolved = try await resolveAccessToken(tokenFileURL: tokenFileURL, data: data, now: now)
         let projectID = resolved.projectID
         var summaryResult = await fetchSummaryWindows(accessToken: resolved.accessToken, projectID: projectID)
+        var activeSession = resolved
         if summaryResult.sawUnauthorized, let refreshed = try await retryRefreshAfterUnauthorized(tokenFileURL: tokenFileURL, data: data, now: now) {
+            activeSession = refreshed
             summaryResult = await fetchSummaryWindows(accessToken: refreshed.accessToken, projectID: refreshed.projectID)
-            let finalWindows = await completeWindows(summary: summaryResult.windows, accessToken: refreshed.accessToken, projectID: refreshed.projectID)
-            return try buildResult(profileID: profileID, windows: finalWindows, session: refreshed, expectedIdentity: expectedIdentity, now: now)
         }
         if summaryResult.sawUnauthorized {
             throw UsageError.authenticationRequired("Your Antigravity sign-in expired. Open Antigravity or T3 Code to refresh your Google sign-in, then try again.")
         }
-        let finalWindows = await completeWindows(summary: summaryResult.windows, accessToken: resolved.accessToken, projectID: projectID)
-        return try buildResult(profileID: profileID, windows: finalWindows, session: resolved, expectedIdentity: expectedIdentity, now: now)
+        let completed = await completeWindows(summary: summaryResult.windows, accessToken: activeSession.accessToken, projectID: activeSession.projectID)
+        if completed.windows.isEmpty && completed.sawUnauthorized {
+            throw UsageError.authenticationRequired("Your Antigravity sign-in expired. Open Antigravity or T3 Code to refresh your Google sign-in, then try again.")
+        }
+        return try buildResult(profileID: profileID, windows: completed.windows, session: activeSession, expectedIdentity: expectedIdentity, now: now)
     }
 
-    private func completeWindows(summary: [UsageWindow], accessToken: String, projectID: String?) async -> [UsageWindow] {
+    private func completeWindows(summary: [UsageWindow], accessToken: String, projectID: String?) async -> (windows: [UsageWindow], sawUnauthorized: Bool) {
         let hasGeminiSummary = summary.contains { $0.id.lowercased().hasPrefix("gemini-") }
         if !summary.isEmpty && hasGeminiSummary {
-            return sortWindows(summary)
+            return (sortWindows(summary), false)
         }
         let models = await fetchModelWindows(accessToken: accessToken, projectID: projectID)
         if summary.isEmpty {
-            return sortWindows(models)
+            return (sortWindows(models.windows), models.sawUnauthorized)
         }
         var merged = summary
         let existingIDs = Set(summary.map(\.id))
-        for window in models where window.id.hasPrefix("gemini-") && !existingIDs.contains(window.id) {
+        for window in models.windows where window.id.hasPrefix("gemini-") && !existingIDs.contains(window.id) {
             merged.append(window)
         }
-        return sortWindows(merged)
+        return (sortWindows(merged), models.sawUnauthorized)
     }
 
     private func buildResult(profileID: UUID, windows: [UsageWindow], session: ResolvedToken,
                              expectedIdentity: String?, now: Date) throws -> AntigravityFetchResult {
-        let identity = session.email?.lowercased() ?? session.accountID.map { "google:\($0)" }
-        if let expected = expectedIdentity, let identity, expected.lowercased() != identity.lowercased() {
+        guard let identity = session.email?.lowercased() ?? session.accountID.map({ "google:\($0)" }) else {
+            throw UsageError.authenticationRequired("Could not verify which Google account this Antigravity sign-in belongs to. Refresh to try again.")
+        }
+        if let expected = expectedIdentity, expected.lowercased() != identity.lowercased() {
             let description = session.email ?? "another Google account"
             throw UsageError.authenticationRequired("This Antigravity connection now belongs to \(description). Add a separate profile for that account.")
         }
@@ -341,12 +346,11 @@ actor AntigravityClient {
         }
     }
 
-    private func fetchModelWindows(accessToken: String, projectID: String?) async -> [UsageWindow] {
-        let result = await fetchAcrossEndpoints(operation: "fetchAvailableModels", accessToken: accessToken, projectID: projectID) { data in
+    private func fetchModelWindows(accessToken: String, projectID: String?) async -> (windows: [UsageWindow], sawUnauthorized: Bool) {
+        await fetchAcrossEndpoints(operation: "fetchAvailableModels", accessToken: accessToken, projectID: projectID) { data in
             guard let models = try? JSONDecoder().decode(AvailableModelsResponse.self, from: data) else { return [] }
             return Self.parseModelWindows(models)
         }
-        return result.windows
     }
 
     private func fetchAcrossEndpoints(operation: String, accessToken: String, projectID: String?,

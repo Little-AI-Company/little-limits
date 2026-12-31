@@ -431,13 +431,15 @@ enum HomeForecastModel {
 
         var chart: HomeForecastChartModel?
         if hasChartData {
-            let capacity = effectiveMode == .byAccount ? 100.0 : Double(max(1, counted.count)) * 100
+            let maxPooled = pooledRuns.lazy.flatMap { $0 }.map(\.remainingPercent).max() ?? 0
+            let historicalAccounts = max(1, max(counted.count, Int(ceil(maxPooled / 100.0))))
+            let capacity = effectiveMode == .byAccount ? 100.0 : Double(historicalAccounts) * 100
             let currentRemaining: Double?
             if effectiveMode == .byAccount {
                 currentRemaining = accountSeries.first?.currentRemaining
             } else {
                 currentRemaining = result.projection?.points.first?.remainingPercent
-                    ?? (counted.isEmpty ? pooledRuns.last?.last?.remainingPercent : counted.reduce(0) { $0 + $1.remainingPercent })
+                    ?? (counted.isEmpty ? nil : counted.reduce(0) { $0 + $1.remainingPercent })
             }
             chart = HomeForecastChartModel(
                 provider: provider.provider,
@@ -454,7 +456,8 @@ enum HomeForecastModel {
                 end: chartEnd,
                 capacityPercent: capacity,
                 accessibilityLabel: chartLabel(title: title, mode: effectiveMode, capacity: capacity, history: pooledRuns,
-                                               projection: result.projection, range: range, now: now, calendar: calendar))
+                                               accountSeries: accountSeries, projection: result.projection, range: range,
+                                               now: now, calendar: calendar))
         }
 
         return HomeProviderForecast(
@@ -550,10 +553,25 @@ enum HomeForecastModel {
     }
 
     private static func chartLabel(title: String, mode: HomeForecastMode, capacity: Double, history: [[QuotaHistoryPoint]],
-                                   projection: QuotaProjection?, range: HomeForecastRange, now: Date,
-                                   calendar: Calendar) -> String {
+                                   accountSeries: [HomeForecastChartModel.AccountSeries], projection: QuotaProjection?,
+                                   range: HomeForecastRange, now: Date, calendar: Calendar) -> String {
         let modeText = mode == .byAccount ? "per-account" : "combined"
         var parts = ["\(title) \(modeText) weekly room left, 0 to 100 percent"]
+        if mode == .byAccount {
+            for series in accountSeries {
+                var itemParts = [series.name]
+                if let start = series.projection.first, let end = series.projection.last {
+                    itemParts.append("\(RemainingPercentText.format(start.remainingPercent)) now, "
+                        + "projected \(RemainingPercentText.format(end.remainingPercent)) at the end of the \(range.longTitle.lowercased())")
+                } else if let current = series.currentRemaining {
+                    itemParts.append("\(RemainingPercentText.format(current)) now")
+                } else if let first = series.history.first?.first {
+                    itemParts.append("history from \(HomeInterfaceFormatting.scheduleText(first.date, now: now, calendar: calendar))")
+                }
+                parts.append(itemParts.joined(separator: " "))
+            }
+            return parts.joined(separator: "; ")
+        }
         if let first = history.first?.first {
             parts.append("history from \(HomeInterfaceFormatting.scheduleText(first.date, now: now, calendar: calendar))"
                 + (history.count > 1 ? " with \(history.count - 1) gap\(history.count == 2 ? "" : "s")" : ""))

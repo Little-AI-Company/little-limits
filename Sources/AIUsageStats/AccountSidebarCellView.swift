@@ -301,10 +301,18 @@ final class SidebarRowView: NSTableRowView {
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         if isSelected {
+            let rect = bounds.insetBy(dx: Self.selectionInset, dy: 0.5)
+            let path = NSBezierPath(roundedRect: rect,
+                                    xRadius: Self.selectionCornerRadius,
+                                    yRadius: Self.selectionCornerRadius)
             BrandPalette.selectedContentBackground.setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: Self.selectionInset, dy: 0),
-                         xRadius: Self.selectionCornerRadius,
-                         yRadius: Self.selectionCornerRadius).fill()
+            path.fill()
+            let strokeColor: NSColor = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                ? BrandPalette.label.withAlphaComponent(0.55)
+                : BrandPalette.separator
+            strokeColor.setStroke()
+            path.lineWidth = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 1.5 : 1
+            path.stroke()
             return
         }
         guard isHoverable, isHovered else { return }

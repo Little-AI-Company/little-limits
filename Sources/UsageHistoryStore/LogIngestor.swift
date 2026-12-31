@@ -337,70 +337,72 @@ public actor LogIngestor {
             VALUES (?, ?, ?, ?)
             """)
 
-        let responseSQLite = responseStatement.sqliteStatement
-        let commandSQLite = commandStatement.sqliteStatement
-        let positionSQLite = positionStatement.sqliteStatement
-
         var allReadings: [QuotaReading] = []
 
-        for batch in batches {
-            for response in batch.responses {
-                SQLiteFastDate.bindText(response.provider.rawValue, to: responseSQLite, column: 1)
-                SQLiteFastDate.bindText(response.responseID, to: responseSQLite, column: 2)
-                SQLiteFastDate.bindText(response.sessionID, to: responseSQLite, column: 3)
-                SQLiteFastDate.bindText(response.turnID, to: responseSQLite, column: 4)
-                SQLiteFastDate.bindText(response.model, to: responseSQLite, column: 5)
-                SQLiteFastDate.bindOptionalText(response.projectKey, to: responseSQLite, column: 6)
-                SQLiteFastDate.bindOptionalDate(response.requestedAt, to: responseSQLite, column: 7)
-                SQLiteFastDate.bindDate(response.completedAt, to: responseSQLite, column: 8)
-                SQLiteFastDate.bindOptionalInt(response.outputTokens, to: responseSQLite, column: 9)
-                SQLiteFastDate.bindOptionalInt(response.thinkingTokens, to: responseSQLite, column: 10)
-                sqlite3_bind_int64(responseSQLite, 11, Int64(response.toolCallCount))
-                sqlite3_bind_int64(responseSQLite, 12, response.hasParallelToolCalls ? 1 : 0)
-                let rc = sqlite3_step(responseSQLite)
-                sqlite3_reset(responseSQLite)
+        try withExtendedLifetime((responseStatement, commandStatement, positionStatement)) {
+            let responseSQLite = responseStatement.sqliteStatement
+            let commandSQLite = commandStatement.sqliteStatement
+            let positionSQLite = positionStatement.sqliteStatement
+
+            for batch in batches {
+                for response in batch.responses {
+                    SQLiteFastDate.bindText(response.provider.rawValue, to: responseSQLite, column: 1)
+                    SQLiteFastDate.bindText(response.responseID, to: responseSQLite, column: 2)
+                    SQLiteFastDate.bindText(response.sessionID, to: responseSQLite, column: 3)
+                    SQLiteFastDate.bindText(response.turnID, to: responseSQLite, column: 4)
+                    SQLiteFastDate.bindText(response.model, to: responseSQLite, column: 5)
+                    SQLiteFastDate.bindOptionalText(response.projectKey, to: responseSQLite, column: 6)
+                    SQLiteFastDate.bindOptionalDate(response.requestedAt, to: responseSQLite, column: 7)
+                    SQLiteFastDate.bindDate(response.completedAt, to: responseSQLite, column: 8)
+                    SQLiteFastDate.bindOptionalInt(response.outputTokens, to: responseSQLite, column: 9)
+                    SQLiteFastDate.bindOptionalInt(response.thinkingTokens, to: responseSQLite, column: 10)
+                    sqlite3_bind_int64(responseSQLite, 11, Int64(response.toolCallCount))
+                    sqlite3_bind_int64(responseSQLite, 12, response.hasParallelToolCalls ? 1 : 0)
+                    let rc = sqlite3_step(responseSQLite)
+                    sqlite3_reset(responseSQLite)
+                    guard rc == SQLITE_DONE else {
+                        throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
+                    }
+                }
+                for command in batch.commands {
+                    SQLiteFastDate.bindText(command.provider.rawValue, to: commandSQLite, column: 1)
+                    SQLiteFastDate.bindText(command.commandID, to: commandSQLite, column: 2)
+                    SQLiteFastDate.bindText(command.responseID, to: commandSQLite, column: 3)
+                    SQLiteFastDate.bindText(command.sessionID, to: commandSQLite, column: 4)
+                    SQLiteFastDate.bindText(command.model, to: commandSQLite, column: 5)
+                    SQLiteFastDate.bindOptionalText(command.projectKey, to: commandSQLite, column: 6)
+                    SQLiteFastDate.bindDate(command.executedAt, to: commandSQLite, column: 7)
+                    SQLiteFastDate.bindOptionalBool(command.succeeded, to: commandSQLite, column: 8)
+                    sqlite3_bind_int64(commandSQLite, 9, Int64(command.characterCount))
+                    sqlite3_bind_int64(commandSQLite, 10, Int64(command.lineCount))
+                    SQLiteFastDate.bindText(command.searchProgram.rawValue, to: commandSQLite, column: 11)
+                    sqlite3_bind_int64(commandSQLite, 12, command.pipesIntoHeadOrTail ? 1 : 0)
+                    sqlite3_bind_int64(commandSQLite, 13, command.runsGitStatus ? 1 : 0)
+                    sqlite3_bind_int64(commandSQLite, 14, command.runsGitCommit ? 1 : 0)
+                    SQLiteFastDate.bindText(command.inlineInterpreter.rawValue, to: commandSQLite, column: 15)
+                    sqlite3_bind_int64(commandSQLite, 16, command.runsSavedScript ? 1 : 0)
+                    SQLiteFastDate.bindOptionalText(command.inlineScriptPurpose?.rawValue, to: commandSQLite, column: 17)
+                    SQLiteFastDate.bindOptionalInt(command.inlineScriptLineCount, to: commandSQLite, column: 18)
+                    SQLiteFastDate.bindText(command.programSequence, to: commandSQLite, column: 19)
+                    sqlite3_bind_int64(commandSQLite, 20, Int64(command.classifierVersion))
+                    let rc = sqlite3_step(commandSQLite)
+                    sqlite3_reset(commandSQLite)
+                    guard rc == SQLITE_DONE else {
+                        throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
+                    }
+                }
+                if !batch.readings.isEmpty {
+                    allReadings.append(contentsOf: batch.readings)
+                }
+                SQLiteFastDate.bindText(batch.position.path, to: positionSQLite, column: 1)
+                sqlite3_bind_int64(positionSQLite, 2, batch.position.byteOffset)
+                sqlite3_bind_int64(positionSQLite, 3, batch.position.fileSize)
+                SQLiteFastDate.bindDate(batch.position.modifiedAt, to: positionSQLite, column: 4)
+                let rc = sqlite3_step(positionSQLite)
+                sqlite3_reset(positionSQLite)
                 guard rc == SQLITE_DONE else {
                     throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
                 }
-            }
-            for command in batch.commands {
-                SQLiteFastDate.bindText(command.provider.rawValue, to: commandSQLite, column: 1)
-                SQLiteFastDate.bindText(command.commandID, to: commandSQLite, column: 2)
-                SQLiteFastDate.bindText(command.responseID, to: commandSQLite, column: 3)
-                SQLiteFastDate.bindText(command.sessionID, to: commandSQLite, column: 4)
-                SQLiteFastDate.bindText(command.model, to: commandSQLite, column: 5)
-                SQLiteFastDate.bindOptionalText(command.projectKey, to: commandSQLite, column: 6)
-                SQLiteFastDate.bindDate(command.executedAt, to: commandSQLite, column: 7)
-                SQLiteFastDate.bindOptionalBool(command.succeeded, to: commandSQLite, column: 8)
-                sqlite3_bind_int64(commandSQLite, 9, Int64(command.characterCount))
-                sqlite3_bind_int64(commandSQLite, 10, Int64(command.lineCount))
-                SQLiteFastDate.bindText(command.searchProgram.rawValue, to: commandSQLite, column: 11)
-                sqlite3_bind_int64(commandSQLite, 12, command.pipesIntoHeadOrTail ? 1 : 0)
-                sqlite3_bind_int64(commandSQLite, 13, command.runsGitStatus ? 1 : 0)
-                sqlite3_bind_int64(commandSQLite, 14, command.runsGitCommit ? 1 : 0)
-                SQLiteFastDate.bindText(command.inlineInterpreter.rawValue, to: commandSQLite, column: 15)
-                sqlite3_bind_int64(commandSQLite, 16, command.runsSavedScript ? 1 : 0)
-                SQLiteFastDate.bindOptionalText(command.inlineScriptPurpose?.rawValue, to: commandSQLite, column: 17)
-                SQLiteFastDate.bindOptionalInt(command.inlineScriptLineCount, to: commandSQLite, column: 18)
-                SQLiteFastDate.bindText(command.programSequence, to: commandSQLite, column: 19)
-                sqlite3_bind_int64(commandSQLite, 20, Int64(command.classifierVersion))
-                let rc = sqlite3_step(commandSQLite)
-                sqlite3_reset(commandSQLite)
-                guard rc == SQLITE_DONE else {
-                    throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
-                }
-            }
-            if !batch.readings.isEmpty {
-                allReadings.append(contentsOf: batch.readings)
-            }
-            SQLiteFastDate.bindText(batch.position.path, to: positionSQLite, column: 1)
-            sqlite3_bind_int64(positionSQLite, 2, batch.position.byteOffset)
-            sqlite3_bind_int64(positionSQLite, 3, batch.position.fileSize)
-            SQLiteFastDate.bindDate(batch.position.modifiedAt, to: positionSQLite, column: 4)
-            let rc = sqlite3_step(positionSQLite)
-            sqlite3_reset(positionSQLite)
-            guard rc == SQLITE_DONE else {
-                throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
             }
         }
 
@@ -427,61 +429,63 @@ public actor LogIngestor {
                 windowDurationMinutes, observedAt, source
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """)
-        let insertSQLite = insertStatement.sqliteStatement
+        return try withExtendedLifetime(insertStatement) {
+            let insertSQLite = insertStatement.sqliteStatement
 
-        func insertReading(_ reading: QuotaReading) throws -> Int {
-            SQLiteFastDate.bindText(reading.provider.rawValue, to: insertSQLite, column: 1)
-            SQLiteFastDate.bindUUID(reading.accountID, to: insertSQLite, column: 2)
-            SQLiteFastDate.bindText(reading.windowID, to: insertSQLite, column: 3)
-            sqlite3_bind_double(insertSQLite, 4, reading.usedPercent)
-            SQLiteFastDate.bindOptionalDate(reading.resetsAt, to: insertSQLite, column: 5)
-            SQLiteFastDate.bindOptionalInt(reading.windowDurationMinutes, to: insertSQLite, column: 6)
-            SQLiteFastDate.bindDate(reading.observedAt, to: insertSQLite, column: 7)
-            SQLiteFastDate.bindText(reading.source.rawValue, to: insertSQLite, column: 8)
-            let rc = sqlite3_step(insertSQLite)
-            sqlite3_reset(insertSQLite)
-            guard rc == SQLITE_DONE else {
-                throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
+            func insertReading(_ reading: QuotaReading) throws -> Int {
+                SQLiteFastDate.bindText(reading.provider.rawValue, to: insertSQLite, column: 1)
+                SQLiteFastDate.bindUUID(reading.accountID, to: insertSQLite, column: 2)
+                SQLiteFastDate.bindText(reading.windowID, to: insertSQLite, column: 3)
+                sqlite3_bind_double(insertSQLite, 4, reading.usedPercent)
+                SQLiteFastDate.bindOptionalDate(reading.resetsAt, to: insertSQLite, column: 5)
+                SQLiteFastDate.bindOptionalInt(reading.windowDurationMinutes, to: insertSQLite, column: 6)
+                SQLiteFastDate.bindDate(reading.observedAt, to: insertSQLite, column: 7)
+                SQLiteFastDate.bindText(reading.source.rawValue, to: insertSQLite, column: 8)
+                let rc = sqlite3_step(insertSQLite)
+                sqlite3_reset(insertSQLite)
+                guard rc == SQLITE_DONE else {
+                    throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
+                }
+                return db.changesCount
             }
-            return db.changesCount
-        }
 
-        var added = 0
-        for key in keyOrder {
-            guard let group = grouped[key], !group.isEmpty else { continue }
-            let window = QuotaReading.filter(Column("accountID") == key.accountID
-                                             && Column("windowID") == key.windowID
-                                             && Column("source") == QuotaReadingSource.codexLogBackfill.rawValue)
-            let latestExisting = try window.order(Column("observedAt").desc).fetchOne(db)
-            let minBatchDate = group.map(\.observedAt).min()!
+            var added = 0
+            for key in keyOrder {
+                guard let group = grouped[key], !group.isEmpty else { continue }
+                let window = QuotaReading.filter(Column("accountID") == key.accountID
+                                                 && Column("windowID") == key.windowID
+                                                 && Column("source") == QuotaReadingSource.codexLogBackfill.rawValue)
+                let latestExisting = try window.order(Column("observedAt").desc).fetchOne(db)
+                let minBatchDate = group.map(\.observedAt).min()!
 
-            if latestExisting == nil || minBatchDate > latestExisting!.observedAt {
-                let sorted = group.sorted { $0.observedAt < $1.observedAt }
-                var previous = latestExisting
-                for reading in sorted {
-                    if let previous, hasSameQuota(previous, reading) { continue }
-                    let inserted = try insertReading(reading)
-                    added += inserted
-                    if inserted > 0 || previous == nil {
-                        previous = reading
+                if latestExisting == nil || minBatchDate > latestExisting!.observedAt {
+                    let sorted = group.sorted { $0.observedAt < $1.observedAt }
+                    var previous = latestExisting
+                    for reading in sorted {
+                        if let previous, hasSameQuota(previous, reading) { continue }
+                        let inserted = try insertReading(reading)
+                        added += inserted
+                        if inserted > 0 || previous == nil {
+                            previous = reading
+                        }
+                    }
+                } else {
+                    for reading in group {
+                        let earlier = try window.filter(Column("observedAt") < reading.observedAt)
+                            .order(Column("observedAt").desc).fetchOne(db)
+                        if let earlier, hasSameQuota(earlier, reading) { continue }
+                        added += try insertReading(reading)
+                        let later = try window.filter(Column("observedAt") > reading.observedAt)
+                            .order(Column("observedAt")).fetchOne(db)
+                        if let later, hasSameQuota(later, reading) {
+                            try later.delete(db)
+                            added -= 1
+                        }
                     }
                 }
-            } else {
-                for reading in group {
-                    let earlier = try window.filter(Column("observedAt") < reading.observedAt)
-                        .order(Column("observedAt").desc).fetchOne(db)
-                    if let earlier, hasSameQuota(earlier, reading) { continue }
-                    added += try insertReading(reading)
-                    let later = try window.filter(Column("observedAt") > reading.observedAt)
-                        .order(Column("observedAt")).fetchOne(db)
-                    if let later, hasSameQuota(later, reading) {
-                        try later.delete(db)
-                        added -= 1
-                    }
-                }
             }
+            return added
         }
-        return added
     }
 
     private static func hasSameQuota(_ first: QuotaReading, _ second: QuotaReading) -> Bool {

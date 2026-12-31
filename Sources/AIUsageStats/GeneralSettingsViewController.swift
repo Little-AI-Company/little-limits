@@ -558,7 +558,7 @@ final class GeneralSettingsViewController: NSViewController {
         googleButton.action = #selector(toggleGoogleSupport(_:))
         googleButton.setAccessibilityLabel("Include Antigravity (Google)")
         let note = warm(InterfaceControls.label(
-            "Shows Antigravity next to Claude and Codex, and on the Models page. Everything is read from this Mac."),
+            "Shows Antigravity next to Claude and Codex, and on the Models page. Uses your Antigravity sign-in and local transcripts on this Mac."),
             secondary: true)
         let setup = InterfaceControls.stack([googleButton, note], spacing: 6)
         note.widthAnchor.constraint(equalTo: setup.widthAnchor).isActive = true

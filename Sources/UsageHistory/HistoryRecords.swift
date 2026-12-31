@@ -12,6 +12,7 @@ public enum QuotaReadingSource: String, Codable, Sendable, CaseIterable {
     case codexAppServer
     case codexLogBackfill
     case antigravityStatusLine
+    case antigravityAPI
 }
 
 public struct QuotaReading: Codable, Sendable, Equatable {

@@ -343,15 +343,15 @@ final class AddAccountSheetController: NSWindowController {
                 explanation.stringValue = "This folder is already connected. Choose another one."
                 explanation.textColor = BrandPalette.destructive
                 proceedButton.isEnabled = false
-            } else if let discovery = localDiscovery, discovery.antigravityHasLiveToken,
-                      !hasCustomGoogleDirectory || normalizedGoogleDirectoryPath == URL(fileURLWithPath: discovery.antigravityDefaultPath).standardizedFileURL.resolvingSymlinksInPath().path {
-                if let email = discovery.antigravityLocalEmail {
+            } else if AntigravityDiscovery.tokenFile(in: googleDirectory) != nil {
+                if let discovery = localDiscovery, let email = discovery.antigravityLocalEmail,
+                   !hasCustomGoogleDirectory || normalizedGoogleDirectoryPath == URL(fileURLWithPath: discovery.antigravityDefaultPath).standardizedFileURL.resolvingSymlinksInPath().path {
                     explanation.stringValue = "Found your Antigravity sign-in (\(email)) on this Mac. Little Limits will check your live limits without changing your sign-in."
                 } else {
-                    explanation.stringValue = "Found an Antigravity sign-in on this Mac. Little Limits will check your live limits without changing your sign-in."
+                    explanation.stringValue = "Found an Antigravity sign-in in this folder. Little Limits will check your live limits without changing your sign-in."
                 }
             } else {
-                explanation.stringValue = "Little Limits reads live Antigravity limits on this Mac. Your Google sign-in is never touched."
+                explanation.stringValue = "Adds a read-only status-line hook in this folder's settings.json so Antigravity CLI shares usage with Little Limits."
             }
             explanation.isHidden = false
             proceedButton.title = "Add Account"

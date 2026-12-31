@@ -124,7 +124,7 @@ public struct QuotaHistorySegment: Sendable, Equatable {
 extension QuotaReadingSource {
     public var recordsOnlyChanges: Bool {
         switch self {
-        case .claudeOAuth, .codexAppServer: false
+        case .claudeOAuth, .codexAppServer, .antigravityAPI: false
         case .claudeStatusLine, .codexLogBackfill, .antigravityStatusLine: true
         }
     }

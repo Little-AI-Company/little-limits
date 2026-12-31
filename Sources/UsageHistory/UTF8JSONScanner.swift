@@ -13,16 +13,27 @@ struct UTF8Slice {
 
     @inline(__always)
     func equals(_ literal: StaticString) -> Bool {
-        guard !hasEscape, count == literal.utf8CodeUnitCount else { return false }
-        if count == 0 { return true }
-        return memcmp(base.advanced(by: start), literal.utf8Start, count) == 0
+        if !hasEscape {
+            guard count == literal.utf8CodeUnitCount else { return false }
+            if count == 0 { return true }
+            return memcmp(base.advanced(by: start), literal.utf8Start, count) == 0
+        }
+        guard let decoded = decodeString() else { return false }
+        return decoded.utf8.withContiguousStorageIfAvailable { buffer in
+            buffer.count == literal.utf8CodeUnitCount
+                && (buffer.isEmpty || memcmp(buffer.baseAddress!, literal.utf8Start, buffer.count) == 0)
+        } ?? (decoded == literal.withUTF8Buffer { String(decoding: $0, as: UTF8.self) })
     }
 
     @inline(__always)
     func equalsBytes(_ bytes: [UInt8]) -> Bool {
-        guard !hasEscape, count == bytes.count else { return false }
-        if count == 0 { return true }
-        return bytes.withUnsafeBufferPointer { memcmp(base.advanced(by: start), $0.baseAddress!, count) == 0 }
+        if !hasEscape {
+            guard count == bytes.count else { return false }
+            if count == 0 { return true }
+            return bytes.withUnsafeBufferPointer { memcmp(base.advanced(by: start), $0.baseAddress!, count) == 0 }
+        }
+        guard let decoded = decodeString() else { return false }
+        return decoded.utf8.elementsEqual(bytes)
     }
 
     @inline(__always)

@@ -1266,19 +1266,24 @@ private struct ShellParser {
             word.isUnquoted = false
             index += 1
             while index < count, base[index] != 0x27 {
-                if base[index] == 0x5C, index + 1 < count {
-                    let esc = base[index + 1]
-                    if esc == 0x6E {
-                        word.text.append("\n")
-                        index += 2
-                    } else if esc == 0x74 {
-                        word.text.append("\t")
-                        index += 2
+                if base[index] == 0x5C {
+                    if index + 1 < count {
+                        let esc = base[index + 1]
+                        if esc == 0x6E {
+                            word.text.append("\n")
+                            index += 2
+                        } else if esc == 0x74 {
+                            word.text.append("\t")
+                            index += 2
+                        } else {
+                            index += 1
+                            let s = index
+                            advanceOneScalar()
+                            word.text += sliceString(s, index)
+                        }
                     } else {
+                        word.text.append("\\")
                         index += 1
-                        let s = index
-                        advanceOneScalar()
-                        word.text += sliceString(s, index)
                     }
                 } else {
                     let s = index

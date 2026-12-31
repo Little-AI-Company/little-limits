@@ -404,15 +404,15 @@ public struct AntigravityLogParser: Sendable {
             pos += 1
         }
         let digitStart = pos
-        var value = 0
         while pos < end {
             let b = slice.base[pos]
             guard b >= 0x30 && b <= 0x39 else { break }
-            value = value * 10 + Int(b - 0x30)
             pos += 1
         }
         guard pos > digitStart else { return nil }
-        return negative ? -value : value
+        let numberStart = negative ? start : digitStart
+        let text = String(decoding: UnsafeBufferPointer(start: slice.base.advanced(by: numberStart), count: pos - numberStart), as: UTF8.self)
+        return Int(text)
     }
 
     private static func parseBackgroundTaskIDRaw(in slice: UTF8Slice) -> String? {

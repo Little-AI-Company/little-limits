@@ -183,49 +183,51 @@ public enum UsageTrendQuery {
                 \(whereClause)
                 """)
             if !args.isEmpty { try statement.setArguments(StatementArguments(args)) }
-            let sqlite = statement.sqliteStatement
-            defer { sqlite3_reset(sqlite) }
+            try withExtendedLifetime(statement) {
+                let sqlite = statement.sqliteStatement
+                defer { sqlite3_reset(sqlite) }
 
-            while true {
-                let rc = sqlite3_step(sqlite)
-                if rc == SQLITE_DONE { break }
-                guard rc == SQLITE_ROW else {
-                    throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
-                }
+                while true {
+                    let rc = sqlite3_step(sqlite)
+                    if rc == SQLITE_DONE { break }
+                    guard rc == SQLITE_ROW else {
+                        throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
+                    }
 
-                guard let ts = SQLiteFastDate.parseTimestamp(sqlite, column: 3) else { continue }
-                let providerIdx = providers.index(sqlite: sqlite, column: 0)
-                let modelIdx = models.index(providerIdx: providerIdx, sqlite: sqlite, column: 1)
+                    guard let ts = SQLiteFastDate.parseTimestamp(sqlite, column: 3) else { continue }
+                    let providerIdx = providers.index(sqlite: sqlite, column: 0)
+                    let modelIdx = models.index(providerIdx: providerIdx, sqlite: sqlite, column: 1)
 
-                if let sessionPtr = sqlite3_column_text(sqlite, 2) {
-                    let sessionLen = Int(sqlite3_column_bytes(sqlite, 2))
-                    sessions.insert(providerIdx: providerIdx, ptr: sessionPtr, length: sessionLen)
-                } else {
-                    sessions.insertEmpty(providerIdx: providerIdx)
-                }
+                    if let sessionPtr = sqlite3_column_text(sqlite, 2) {
+                        let sessionLen = Int(sqlite3_column_bytes(sqlite, 2))
+                        sessions.insert(providerIdx: providerIdx, ptr: sessionPtr, length: sessionLen)
+                    } else {
+                        sessions.insertEmpty(providerIdx: providerIdx)
+                    }
 
-                let output = sqlite3_column_type(sqlite, 4) != SQLITE_NULL
-                    ? max(0, Int(sqlite3_column_int64(sqlite, 4))) : 0
-                let thinking = sqlite3_column_type(sqlite, 5) != SQLITE_NULL
-                    ? max(0, Int(sqlite3_column_int64(sqlite, 5))) : 0
+                    let output = sqlite3_column_type(sqlite, 4) != SQLITE_NULL
+                        ? max(0, Int(sqlite3_column_int64(sqlite, 4))) : 0
+                    let thinking = sqlite3_column_type(sqlite, 5) != SQLITE_NULL
+                        ? max(0, Int(sqlite3_column_int64(sqlite, 5))) : 0
 
-                let (dayIdx, hour) = calendarCache.dayAndHour(for: ts)
+                    let (dayIdx, hour) = calendarCache.dayAndHour(for: ts)
 
-                totalResponses += 1
-                totalOutputTokens += output
-                totalThinkingTokens += thinking
-                recordTimestamp(ts)
+                    totalResponses += 1
+                    totalOutputTokens += output
+                    totalThinkingTokens += thinking
+                    recordTimestamp(ts)
 
-                let packedKey = (UInt64(UInt32(bitPattern: dayIdx)) << 32) | UInt64(UInt32(bitPattern: modelIdx))
-                var totals = dayBuckets[packedKey] ?? DayTotals()
-                totals.responses += 1
-                totals.outputTokens += output
-                totals.thinkingTokens += thinking
-                dayBuckets[packedKey] = totals
+                    let packedKey = (UInt64(UInt32(bitPattern: dayIdx)) << 32) | UInt64(UInt32(bitPattern: modelIdx))
+                    var totals = dayBuckets[packedKey] ?? DayTotals()
+                    totals.responses += 1
+                    totals.outputTokens += output
+                    totals.thinkingTokens += thinking
+                    dayBuckets[packedKey] = totals
 
-                if hour >= 0 && hour < 24 {
-                    hourBuckets[hour].responses += 1
-                    hourBuckets[hour].outputTokens += output
+                    if hour >= 0 && hour < 24 {
+                        hourBuckets[hour].responses += 1
+                        hourBuckets[hour].outputTokens += output
+                    }
                 }
             }
         }
@@ -248,59 +250,61 @@ public enum UsageTrendQuery {
                 \(whereClause)
                 """)
             if !args.isEmpty { try statement.setArguments(StatementArguments(args)) }
-            let sqlite = statement.sqliteStatement
-            defer { sqlite3_reset(sqlite) }
+            try withExtendedLifetime(statement) {
+                let sqlite = statement.sqliteStatement
+                defer { sqlite3_reset(sqlite) }
 
-            while true {
-                let rc = sqlite3_step(sqlite)
-                if rc == SQLITE_DONE { break }
-                guard rc == SQLITE_ROW else {
-                    throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
-                }
-
-                guard let ts = SQLiteFastDate.parseTimestamp(sqlite, column: 3) else { continue }
-                let providerIdx = providers.index(sqlite: sqlite, column: 0)
-                let modelIdx = models.index(providerIdx: providerIdx, sqlite: sqlite, column: 1)
-
-                if let sessionPtr = sqlite3_column_text(sqlite, 2) {
-                    let sessionLen = Int(sqlite3_column_bytes(sqlite, 2))
-                    sessions.insert(providerIdx: providerIdx, ptr: sessionPtr, length: sessionLen)
-                } else {
-                    sessions.insertEmpty(providerIdx: providerIdx)
-                }
-
-                totalShellCommands += 1
-                if sqlite3_column_type(sqlite, 4) != SQLITE_NULL {
-                    knownSuccessShellCommands += 1
-                    if sqlite3_column_int64(sqlite, 4) != 0 {
-                        succeededShellCommands += 1
+                while true {
+                    let rc = sqlite3_step(sqlite)
+                    if rc == SQLITE_DONE { break }
+                    guard rc == SQLITE_ROW else {
+                        throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
                     }
-                }
 
-                let (dayIdx, hour) = calendarCache.dayAndHour(for: ts)
-                recordTimestamp(ts)
+                    guard let ts = SQLiteFastDate.parseTimestamp(sqlite, column: 3) else { continue }
+                    let providerIdx = providers.index(sqlite: sqlite, column: 0)
+                    let modelIdx = models.index(providerIdx: providerIdx, sqlite: sqlite, column: 1)
 
-                let packedKey = (UInt64(UInt32(bitPattern: dayIdx)) << 32) | UInt64(UInt32(bitPattern: modelIdx))
-                var totals = dayBuckets[packedKey] ?? DayTotals()
-                totals.shellCommands += 1
-                dayBuckets[packedKey] = totals
+                    if let sessionPtr = sqlite3_column_text(sqlite, 2) {
+                        let sessionLen = Int(sqlite3_column_bytes(sqlite, 2))
+                        sessions.insert(providerIdx: providerIdx, ptr: sessionPtr, length: sessionLen)
+                    } else {
+                        sessions.insertEmpty(providerIdx: providerIdx)
+                    }
 
-                if hour >= 0 && hour < 24 {
-                    hourBuckets[hour].shellCommands += 1
-                }
-
-                if let seqPtr = sqlite3_column_text(sqlite, 5) {
-                    let seqLen = Int(sqlite3_column_bytes(sqlite, 5))
-                    if let (pStart, pLen) = primaryProgramBytes(seqPtr, seqLen) {
-                        let progIdx = programs.index(ptr: seqPtr.advanced(by: pStart), length: pLen)
-                        if progIdx == programCounts.count {
-                            programCounts.append(0)
+                    totalShellCommands += 1
+                    if sqlite3_column_type(sqlite, 4) != SQLITE_NULL {
+                        knownSuccessShellCommands += 1
+                        if sqlite3_column_int64(sqlite, 4) != 0 {
+                            succeededShellCommands += 1
                         }
-                        programCounts[progIdx] += 1
-                        while programCountsByProvider.count <= Int(providerIdx) {
-                            programCountsByProvider.append([:])
+                    }
+
+                    let (dayIdx, hour) = calendarCache.dayAndHour(for: ts)
+                    recordTimestamp(ts)
+
+                    let packedKey = (UInt64(UInt32(bitPattern: dayIdx)) << 32) | UInt64(UInt32(bitPattern: modelIdx))
+                    var totals = dayBuckets[packedKey] ?? DayTotals()
+                    totals.shellCommands += 1
+                    dayBuckets[packedKey] = totals
+
+                    if hour >= 0 && hour < 24 {
+                        hourBuckets[hour].shellCommands += 1
+                    }
+
+                    if let seqPtr = sqlite3_column_text(sqlite, 5) {
+                        let seqLen = Int(sqlite3_column_bytes(sqlite, 5))
+                        if let (pStart, pLen) = primaryProgramBytes(seqPtr, seqLen) {
+                            let progIdx = programs.index(ptr: seqPtr.advanced(by: pStart), length: pLen)
+                            if progIdx == programCounts.count {
+                                programCounts.append(0)
+                            }
+                            programCounts[progIdx] += 1
+                            while programCountsByProvider.count <= Int(providerIdx) {
+                                programCountsByProvider.append([:])
+                            }
+                            programCountsByProvider[Int(providerIdx)][progIdx, default: 0] += 1
                         }
-                        programCountsByProvider[Int(providerIdx)][progIdx, default: 0] += 1
                     }
                 }
             }
@@ -530,18 +534,19 @@ private struct LocalCalendarCache {
             dayIndexByEpoch[dayEpoch] = dayIndex
             dayDates.append(dayStart)
         }
-        if let interval = calendar.dateInterval(of: .hour, for: date) {
-            let iStart = Int64(interval.start.timeIntervalSince1970.rounded(.down))
-            let iEnd = Int64(interval.end.timeIntervalSince1970.rounded(.down))
-            let slotStart = slot * 900
-            let slotEnd = slotStart + 900
-            if iStart <= slotStart && slotEnd <= iEnd {
-                slots[slot] = SlotEntry(hourStart: iStart, hourEnd: iEnd, dayIndex: dayIndex, hour: hour)
-                lastHourStart = iStart
-                lastHourEnd = iEnd
-                lastDayIndex = dayIndex
-                lastHour = hour
-            }
+        let slotStart = slot * 900
+        let slotEnd = slotStart + 900
+        let startDate = Date(timeIntervalSince1970: Double(slotStart))
+        let endDate = Date(timeIntervalSince1970: Double(slotEnd - 1))
+        if calendar.component(.hour, from: startDate) == hour,
+           calendar.component(.hour, from: endDate) == hour,
+           Int64(calendar.startOfDay(for: startDate).timeIntervalSince1970.rounded()) == dayEpoch,
+           Int64(calendar.startOfDay(for: endDate).timeIntervalSince1970.rounded()) == dayEpoch {
+            slots[slot] = SlotEntry(hourStart: slotStart, hourEnd: slotEnd, dayIndex: dayIndex, hour: hour)
+            lastHourStart = slotStart
+            lastHourEnd = slotEnd
+            lastDayIndex = dayIndex
+            lastHour = hour
         }
         return (dayIndex, hour)
     }

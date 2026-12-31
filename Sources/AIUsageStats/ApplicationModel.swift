@@ -165,7 +165,9 @@ final class ApplicationModel {
         case .claudeOAuth: source = .claudeOAuth
         case .claudeCLI: source = .claudeStatusLine
         case .codexCLI, .codexDefaultLogin: source = .codexAppServer
-        case .antigravityCLI: source = .antigravityStatusLine
+        case .antigravityCLI:
+            let hasLiveToken = profile.sourcePath.map { AntigravityDiscovery.tokenFile(in: URL(fileURLWithPath: $0)) != nil } ?? false
+            source = (hasLiveToken || snapshot.detail == "Live Antigravity subscription limits.") ? .antigravityAPI : .antigravityStatusLine
         case .manual, .demo: return []
         }
         guard snapshot.state == .available, let fetchedAt = snapshot.fetchedAt else { return [] }

@@ -335,18 +335,21 @@ public actor UsageService {
         }
         let previousInstallation = configuration.captureInstallations[id.uuidString]
         if AntigravityDiscovery.tokenFile(in: sourceURL) != nil {
-            if let previousInstallation {
-                try? AntigravityCaptureInstallation.remove(previousInstallation)
-            }
             let updatedProfile = AccountProfile(id: existing.id, provider: .google, label: existing.label, source: .antigravityCLI,
                                                 providerAccountID: existing.providerAccountID, providerEmail: existing.providerEmail,
                                                 sourcePath: sourceURL.path, customLabel: existing.customLabel)
             var updated = configuration
             updated.profiles[index] = updatedProfile
-            updated.captureInstallations.removeValue(forKey: id.uuidString)
             try storage.save(updated)
             configuration = updated
             generations[id, default: 0] += 1
+            if let previousInstallation, (try? AntigravityCaptureInstallation.retire(previousInstallation)) == true {
+                var cleaned = configuration
+                cleaned.captureInstallations.removeValue(forKey: id.uuidString)
+                if (try? storage.save(cleaned)) != nil {
+                    configuration = cleaned
+                }
+            }
             return updatedProfile
         }
         let stableHelper = storage.directory.appendingPathComponent("UsageCapture")
@@ -824,6 +827,10 @@ public actor UsageService {
                 if let tokenURL = resolveAntigravityTokenFile(for: profile) {
                     let result = try await antigravityClient.fetch(profileID: profile.id, tokenFileURL: tokenURL,
                                                                    expectedIdentity: profile.providerAccountID)
+                    guard generations[profile.id, default: 0] == generation else {
+                        return snapshot(for: profile.id) ?? AccountSnapshot(profileID: profile.id, state: .unavailable,
+                                                                          detail: "The account connection changed. Refresh to read current usage.")
+                    }
                     if let identity = result.accountIdentity, configuration.profiles.contains(where: {
                         $0.id != profile.id && $0.provider == .google && $0.providerAccountID?.lowercased() == identity.lowercased()
                     }) {
