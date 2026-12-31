@@ -22,10 +22,10 @@ enum UsageMenu {
 
         var text: String {
             switch self {
-            case .keychainAccessNeeded: "Keychain access needed"
+            case .keychainAccessNeeded: "Permission needed"
             case .signInRequired: "Sign-in required"
-            case .unavailable: "Unavailable"
-            case .stale(let lastRead): "Stale" + (lastRead.map { " · last read \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
+            case .unavailable: "No reading right now"
+            case .stale(let lastRead): "Out of date" + (lastRead.map { " · last read \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
             case .observationTimeUnknown: "Observation time unknown"
             }
         }
@@ -141,7 +141,7 @@ enum UsageMenu {
                 items.append(item)
             }
             if let message = consoleMessages[profile.id] {
-                let item = stateLine("API Credits need attention", detail: message, target: target, action: openAction, accountID: profile.id)
+                let item = stateLine("API credits need attention", detail: message, target: target, action: openAction, accountID: profile.id)
                 item.setImage(stateImage("exclamationmark.circle", color: BrandPalette.secondaryLabel, description: "Needs attention"))
                 items.append(item)
             }
@@ -150,11 +150,11 @@ enum UsageMenu {
                 let reconnectable = profile.source != .codexDefaultLogin
                 let (title, action, help): (String, Selector, String?) = switch state {
                 case .keychainAccessNeeded:
-                    ("Allow Keychain Access…", allowKeychainAction ?? openAction,
-                     "Read the saved credential from Keychain without signing in again.")
+                    ("Allow Access…", allowKeychainAction ?? openAction,
+                     "Use the sign-in already saved on this Mac. macOS may ask you to confirm.")
                 case .signInRequired where reconnectable: ("Reconnect…", reconnectAction, nil)
-                case .signInRequired: ("Refresh", refreshAction, "Sign in to the Codex CLI in Terminal, then choose Refresh.")
-                case .unavailable, .stale: ("Refresh", refreshAction, "Read this account's usage again")
+                case .signInRequired: ("Refresh", refreshAction, "Run codex login in Terminal, then choose Refresh.")
+                case .unavailable, .stale: ("Refresh", refreshAction, "Check this account again")
                 case .observationTimeUnknown, nil: ("Open Account", openAction, nil)
                 }
                 let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -212,9 +212,9 @@ enum UsageMenu {
                           customSymbol: ("arrow.right.circle.fill", BrandPalette.markBlue, "Use first"),
                           targetAccountID: account?.id)
         case .noneUsable:
-            let timing = pick.usableAt.map { "Usable in \(UsageFormatting.countdown(to: $0, now: now))" } ?? ""
-            return Metric(label: "Use first", value: "None usable", timing: timing, detail: pick.reason,
-                          customSymbol: ("exclamationmark.octagon.fill", BrandPalette.destructive, "None usable"))
+            let timing = pick.usableAt.map { "Ready again in \(UsageFormatting.countdown(to: $0, now: now))" } ?? ""
+            return Metric(label: "Use first", value: "Nothing ready yet", timing: timing, detail: pick.reason,
+                          customSymbol: ("exclamationmark.octagon.fill", BrandPalette.destructive, "Nothing ready yet"))
         case .noAccounts:
             return nil
         }
@@ -235,9 +235,9 @@ enum UsageMenu {
         }
         if case .exhausted(let usableAt) = AccountUsability(snapshot: snapshot, now: now) {
             let value = usableAt.map { UsageFormatting.countdown(to: $0, now: now) } ?? ""
-            let detail = usableAt.map { "Usable again \(InterfaceFormatting.exactDate($0)), when the last of its 5-hour or weekly windows at 0% left resets." }
-                ?? "A 5-hour or weekly window at 0% left has no reported reset time, so when this account is usable again is unknown."
-            metrics.append(Metric(label: usableAt == nil ? "Usable time unknown" : "Usable in", value: value,
+            let detail = usableAt.map { "Ready again \(InterfaceFormatting.exactDate($0)), when its used-up limits have reset." }
+                ?? "The provider did not say when the used-up limit resets."
+            metrics.append(Metric(label: usableAt == nil ? "Ready time unknown" : "Ready again in", value: value,
                                   timing: usableAt.map { HomeInterfaceFormatting.scheduleText($0, now: now, calendar: .current) } ?? "",
                                   detail: detail))
         }
@@ -247,12 +247,12 @@ enum UsageMenu {
         }
         for credit in credits where !isEarnedReset(credit) && !isPlaceholder(credit) {
             var timing: [String] = []
-            if credit.source == .manual { timing.append("Manual") }
+            if credit.source == .manual { timing.append("Entered by hand") }
             if let date = credit.expiresAt { timing.append(InterfaceFormatting.creditExpiry(credit, date: date, now: now)) }
-            else if credit.doesNotExpire { timing.append("No expiry") }
+            else if credit.doesNotExpire { timing.append("Never expires") }
             if credit.source != .manual,
                credit.asOf.map({ !AccountSnapshot.isObservationCurrent($0, now: now) }) == true || credit.status == "Stale" {
-                timing.append("Stale" + (credit.asOf.map { " · last read \($0.formatted(date: .omitted, time: .shortened))" } ?? ""))
+                timing.append("Out of date" + (credit.asOf.map { " · last read \($0.formatted(date: .omitted, time: .shortened))" } ?? ""))
             }
             metrics.append(Metric(label: InterfaceFormatting.compactCreditTitle(credit), value: InterfaceFormatting.credit(credit),
                                   timing: timing.joined(separator: " · "), detail: InterfaceFormatting.creditDetail(credit, now: now)))

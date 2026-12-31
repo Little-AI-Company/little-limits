@@ -209,7 +209,7 @@ private struct CalendarSnapshot: Equatable {
 enum CalendarMetrics {
     static let headerHeight: CGFloat = 24
     static let todayDiameter: CGFloat = 22
-    static let columnMinimum: CGFloat = 96
+    static let columnMinimum: CGFloat = 92
     static let minimumWidth: CGFloat = columnMinimum * 7
     static let twoWeekRow: CGFloat = 96
     static let monthRow: CGFloat = 72
@@ -524,8 +524,8 @@ private final class CalendarGridView: NSView {
             text += ", outside this month"
         }
         let count = events(on: index).count
-        if count == 0 { text += ". No reported resets" }
-        else { text += ". \(count) reported reset\(count == 1 ? "" : "s")" }
+        if count == 0 { text += ". Nothing resets" }
+        else { text += ". \(count) reset\(count == 1 ? "" : "s")" }
         return text
     }
 
@@ -585,14 +585,14 @@ private final class UsageEventButton: NSButton {
     var onHover: ((String) -> Void)?
     var onHoverEnd: ((String) -> Void)?
 
-    private static let timeFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+    private static let timeFont = BrandTypography.rounded(size: 12)
     private static let scopeFont = NSFont.systemFont(ofSize: 12)
     private static let detailFont = NSFont.systemFont(ofSize: 11)
-    private static let verticalPadding: CGFloat = 4
+    private static let verticalPadding: CGFloat = 5
     private static let lineSpacing: CGFloat = 1
-    private static let stripeWidth: CGFloat = 2
-    private static let stripeLeading: CGFloat = 2
-    private static let leadingInset: CGFloat = 7
+    private static let stripeWidth: CGFloat = 3
+    private static let stripeLeading: CGFloat = 4
+    private static let leadingInset: CGFloat = 11
     private static let trailingInset: CGFloat = 4
     private static let iconSize: CGFloat = 14
     private static let iconGap: CGFloat = 4
@@ -600,7 +600,7 @@ private final class UsageEventButton: NSButton {
     private static let firstLineHeight = max(lineHeight(timeFont), lineHeight(scopeFont), iconSize)
     private static let secondLineHeight = lineHeight(detailFont)
 
-    static let preferredHeight = verticalPadding * 2 + firstLineHeight + lineSpacing + secondLineHeight
+    static let preferredHeight = verticalPadding * 2 + firstLineHeight + (lineSpacing + secondLineHeight) * 2
 
     private let stripeLayer = CALayer()
     private let icon = HomePassImageView()
@@ -650,15 +650,6 @@ private final class UsageEventButton: NSButton {
         return field
     }
 
-    private static let scopeMinimumWidth = minimumWidth(font: scopeFont)
-    private static let identityMinimumWidth = minimumWidth(font: detailFont)
-
-    private static func minimumWidth(font: NSFont) -> CGFloat {
-        let field = lineField(font: font)
-        field.stringValue = "· W…"
-        return drawnWidth(field)
-    }
-
     private static func lineHeight(_ font: NSFont) -> CGFloat {
         ceil(lineField(font: font).cell?.cellSize.height ?? font.boundingRectForFont.height)
     }
@@ -674,7 +665,7 @@ private final class UsageEventButton: NSButton {
         if stripeLayer.superlayer !== layer {
             layer?.addSublayer(stripeLayer)
         }
-        stripeLayer.frame = NSRect(x: Self.stripeLeading, y: 3, width: Self.stripeWidth, height: max(0, bounds.height - 6))
+        stripeLayer.frame = NSRect(x: Self.stripeLeading, y: 6, width: Self.stripeWidth, height: max(0, bounds.height - 12))
         CATransaction.commit()
         let top = Self.verticalPadding
         let trailing = bounds.width - Self.trailingInset
@@ -687,18 +678,17 @@ private final class UsageEventButton: NSButton {
         timeField.frame = NSRect(x: textX, y: top, width: timeWidth, height: firstHeight)
         let scopeX = min(textX + timeWidth, trailing)
         scopeField.frame = NSRect(x: scopeX, y: top, width: max(0, trailing - scopeX), height: firstHeight)
-        scopeField.isHidden = scopeField.frame.width < Self.scopeMinimumWidth
+        scopeField.isHidden = scopeField.frame.width < Self.drawnWidth(scopeField)
         let secondY = top + firstHeight + Self.lineSpacing
-        var detailX = textX
+        var detailX = leading
         if let symbol, let size = symbol.image?.size {
             symbol.frame = NSRect(x: detailX, y: secondY + (secondHeight - size.height) / 2, width: size.width, height: size.height)
             detailX += size.width + 3
         }
         let remainingWidth = Self.drawnWidth(remainingField)
         remainingField.frame = NSRect(x: detailX, y: secondY, width: remainingWidth, height: secondHeight)
-        let identityX = min(detailX + remainingWidth, trailing)
-        identityField.frame = NSRect(x: identityX, y: secondY, width: max(0, trailing - identityX), height: secondHeight)
-        identityField.isHidden = identityField.frame.width < Self.identityMinimumWidth
+        identityField.frame = NSRect(x: leading, y: secondY + secondHeight + Self.lineSpacing,
+                                     width: max(0, trailing - leading), height: secondHeight)
     }
 
     func apply(_ event: HomeCalendarEventModel) {
@@ -716,7 +706,7 @@ private final class UsageEventButton: NSButton {
         timeField.stringValue = event.timeText
         scopeField.stringValue = "· \(event.scopeText)"
         remainingField.stringValue = event.remainingText
-        identityField.stringValue = "· \(event.shortIdentity)"
+        identityField.stringValue = event.shortIdentity
         if toneChanged {
             symbol?.removeFromSuperview()
             symbol = HomeText.stateSymbol(event.tone, size: 10)
@@ -768,7 +758,7 @@ private final class UsageEventButton: NSButton {
     }
 
     override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9).fill()
     }
 
     override var focusRingMaskBounds: NSRect { bounds }
@@ -785,18 +775,18 @@ private final class UsageEventButton: NSButton {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let fill: NSColor = selected
                 ? BrandPalette.selectedContentBackground
-                : hovered ? BrandPalette.selectedContentBackground.withAlphaComponent(0.65) : BrandPalette.fill
+                : hovered ? BrandPalette.selectedContentBackground.withAlphaComponent(0.65) : BrandPalette.contentBackground
             let stripeColor: NSColor
             if model.tone != .neutral {
                 stripeColor = model.tone.symbolColor
             } else if model.isWeekly {
-                stripeColor = BrandPalette.accentFill
+                stripeColor = BrandPalette.lavender
             } else {
                 stripeColor = BrandPalette.tertiaryLabel
             }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            layer?.cornerRadius = 4
+            layer?.cornerRadius = 9
             layer?.backgroundColor = fill.cgColor
             stripeLayer.backgroundColor = stripeColor.cgColor
             CATransaction.commit()

@@ -22,9 +22,9 @@ enum ModelsTimeRange: Int, CaseIterable, Sendable, Equatable {
 
     var shortPeriodLabel: String? {
         switch self {
-        case .sevenDays: "7d"
-        case .thirtyDays: "30d"
-        case .ninetyDays: "90d"
+        case .sevenDays: "7 days"
+        case .thirtyDays: "30 days"
+        case .ninetyDays: "90 days"
         case .allTime: nil
         }
     }
@@ -95,7 +95,7 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
             popUp.target = self
             popUp.action = #selector(chooseProvider(_:))
             popUp.setAccessibilityLabel("Filter models by provider")
-            popUp.toolTip = "Filter model analytics by provider"
+            popUp.toolTip = "Choose which service to show"
             providerPopUp = popUp
             rebuildProviderPopUp()
             let item = NSToolbarItem(itemIdentifier: identifier)
@@ -110,7 +110,7 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
             popUp.target = self
             popUp.action = #selector(chooseTimeRange(_:))
             popUp.setAccessibilityLabel("Model history time range")
-            popUp.toolTip = "Choose the time range for model metrics and activity trends"
+            popUp.toolTip = "Choose how far back to look"
             rangePopUp = popUp
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.label = "Time Range"
@@ -207,7 +207,7 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
             guard let self else { return }
             do {
                 guard let database = try await self.database() else {
-                    self.show(.unavailable(self.model.historyDatabaseError ?? "Model history is not available."))
+                    self.show(.unavailable(self.model.historyDatabaseError ?? "Your history could not be opened."))
                     return
                 }
                 let initialNow = Date()
@@ -266,7 +266,7 @@ final class ModelsViewController: NSViewController, WindowToolbarContributor {
                 }
             } catch is CancellationError {
             } catch {
-                self.show(.unavailable("Could not read model history: \(error.localizedDescription)"))
+                self.show(.unavailable("Your history could not be read: \(error.localizedDescription)"))
             }
         }
     }
@@ -333,7 +333,7 @@ final class ModelsSidebarCellView: NSTableCellView {
             image.heightAnchor.constraint(equalToConstant: 16)
         ])
         setAccessibilityLabel("Models")
-        setAccessibilityHelp("Show how each Claude, Codex, and Google model behaves, from local logs.")
+        setAccessibilityHelp("See how you use each AI model. Everything is read from this Mac.")
     }
 
     required init?(coder: NSCoder) { nil }

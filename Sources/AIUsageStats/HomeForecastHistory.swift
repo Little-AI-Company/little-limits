@@ -58,7 +58,7 @@ final class HomeForecastHistory {
                             arguments: StatementArguments(providers + sources)))
                 }
                 .start(in: database.pool, onError: { [weak self] error in
-                    self?.unavailableReason = "Could not read the quota history: \(error.localizedDescription)"
+                    self?.unavailableReason = "Could not read your past usage: \(error.localizedDescription)"
                     self?.onChange?()
                 }, onChange: { [weak self] observed in
                     self?.readings = observed.readings

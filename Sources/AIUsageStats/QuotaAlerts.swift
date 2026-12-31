@@ -213,13 +213,13 @@ final class QuotaAlerts {
             lines = ["\(RemainingPercentText.format(nudge.percentLeft)) left, resets \(LimitsDigestText.moment(nudge.resetsAt, now: now, calendar: calendar)). "
                      + "At your pace about \(Self.rounded(nudge.leftover)) would go unused."]
         } else {
-            title = "\(nudges.count) accounts have weekly quota that would reset unused"
+            title = "\(nudges.count) accounts have weekly room that would reset unused"
             lines = nudges.map { nudge in
                 "\(Self.name(nudge.account)): \(RemainingPercentText.format(nudge.percentLeft)) left, ~\(Self.rounded(nudge.leftover)) unused at your pace, "
                     + "resets \(LimitsDigestText.moment(nudge.resetsAt, now: now, calendar: calendar))"
             }
         }
-        if let burnItem { lines.append("Backlog: \"\(burnItem.text)\"") }
+        if let burnItem { lines.append("From your task list: \"\(burnItem.text)\"") }
         var userInfo = ["windows": nudges.map(\.windowKey).joined(separator: ","),
                         "accounts": nudges.map(\.account.id.uuidString).joined(separator: ",")]
         if let burnItem { userInfo["burnItem"] = burnItem.text }

@@ -3,22 +3,28 @@ import AppKit
 enum BrandPalette {
     static let pageHorizontalMargin: CGFloat = 24
 
-    static let label = color(light: 0x0f0f02, dark: (0xfbfaf7, 0.9), lightIncreased: 0x000000, darkIncreased: (0xffffff, 1))
-    static let secondaryLabel = color(light: 0x5d5c58, dark: (0xfbfaf7, 0.62), lightIncreased: 0x3a3a3c, darkIncreased: (0xd1d1d6, 1))
-    static let tertiaryLabel = color(light: 0xa2a09a, dark: (0xfbfaf7, 0.42), lightIncreased: 0x6e6e73, darkIncreased: (0xaeaeb2, 1))
-    static let contentBackground = color(light: 0xfbfaf7, dark: (0x201f1d, 1), lightIncreased: 0xffffff, darkIncreased: (0x000000, 1))
-    static let windowBackground = color(light: 0xf6f4f0, dark: (0x1a1917, 1), lightIncreased: 0xffffff, darkIncreased: (0x000000, 1))
-    static let sidebarBackground = color(light: 0xf1efe9, dark: (0x161513, 1), lightIncreased: 0xffffff, darkIncreased: (0x000000, 1))
-    static let raisedBackground = color(light: 0xffffff, dark: (0x282724, 1), lightIncreased: 0xffffff, darkIncreased: (0x1c1c1e, 1))
-    static let separator = color(light: (0x3c3214, 0.12), dark: (0xfbfaf7, 0.12), lightIncreased: (0x000000, 0.5), darkIncreased: (0xffffff, 0.55))
-    static let selectedContentBackground = color(light: 0xe0ded7, dark: (0x3a3936, 1), lightIncreased: 0xd1d1d6, darkIncreased: (0x48484a, 1))
-    static let fill = color(light: (0x000000, 0.06), dark: (0xffffff, 0.12), lightIncreased: (0x000000, 0.06), darkIncreased: (0xffffff, 0.12))
-    static let accentFill = color(light: 0x0f0f02, dark: (0xecebe5, 1), lightIncreased: 0x000000, darkIncreased: (0xffffff, 1))
-    static let labelOnAccent = color(light: 0xfbfaf7, dark: (0x0f0f02, 1), lightIncreased: 0xffffff, darkIncreased: (0x000000, 1))
-    static let markBlue = color(light: 0x1b63c5, dark: (0x85b3f7, 1), lightIncreased: 0x0b4596, darkIncreased: (0xc3d9fd, 1))
-    static let success = color(light: 0x196130, dark: (0x6bd586, 1), lightIncreased: 0x0e4a22, darkIncreased: (0x8fe6a6, 1))
-    static let destructive = color(light: 0xc20019, dark: (0xff8083, 1), lightIncreased: 0xa80016, darkIncreased: (0xff8a8c, 1))
-    static let honey = color(light: 0xf7c45c, dark: (0xffbf5a, 1), lightIncreased: 0xf7c45c, darkIncreased: (0xffbf5a, 1))
+    static let label = color(light: 0x352c42, dark: (0xf7f1e5, 1), lightIncreased: 0x1c1526, darkIncreased: (0xffffff, 1))
+    static let secondaryLabel = color(light: 0x72667f, dark: (0xada3c7, 1), lightIncreased: 0x4a4058, darkIncreased: (0xdcd4ef, 1))
+    static let tertiaryLabel = color(light: 0x948aa0, dark: (0x857b9f, 1), lightIncreased: 0x6a5f78, darkIncreased: (0xb8aed0, 1))
+    static let contentBackground = color(light: 0xfff8ec, dark: (0x171324, 1), lightIncreased: 0xffffff, darkIncreased: (0x0b0814, 1))
+    static let windowBackground = contentBackground
+    static let sidebarBackground = color(light: 0xf7efe0, dark: (0x1c172c, 1), lightIncreased: 0xffffff, darkIncreased: (0x0b0814, 1))
+    static let raisedBackground = color(light: 0xffffff, dark: (0x221d34, 1), lightIncreased: 0xffffff, darkIncreased: (0x171324, 1))
+    static let separator = color(light: (0xefe4d0, 1), dark: (0xb6a6e0, 0.14), lightIncreased: (0x6a5f78, 1), darkIncreased: (0xcfc4ec, 0.7))
+    static let selectedContentBackground = color(light: 0xfdebc8, dark: (0x362d54, 1), lightIncreased: 0xfbdc9c, darkIncreased: (0x493d70, 1))
+    static let fill = color(light: (0xf1e8d8, 1), dark: (0xb6a6e0, 0.18), lightIncreased: (0xe3d8c3, 1), darkIncreased: (0xcfc4ec, 0.28))
+    static let accentFill = color(light: 0xffba26, dark: (0xffba26, 1), lightIncreased: 0x352c42, darkIncreased: (0xffd060, 1))
+    static let labelOnAccent = color(light: 0x2b2338, dark: (0x2b2338, 1), lightIncreased: 0xffffff, darkIncreased: (0x000000, 1))
+    static let markBlue = color(light: 0x1f6ba6, dark: (0x6fbaf0, 1), lightIncreased: 0x0f4b7a, darkIncreased: (0xa8d6f8, 1))
+    static let success = color(light: 0x1b7a4c, dark: (0x54cc93, 1), lightIncreased: 0x0f5533, darkIncreased: (0x8be5b8, 1))
+    static let warning = color(light: 0x8a5a00, dark: (0xffc34d, 1), lightIncreased: 0x634000, darkIncreased: (0xffd98a, 1))
+    static let destructive = color(light: 0xb83c2f, dark: (0xff8e81, 1), lightIncreased: 0x8c2419, darkIncreased: (0xffb3aa, 1))
+    static let honey = color(light: 0xbb7a00, dark: (0xffba26, 1), lightIncreased: 0x7d5000, darkIncreased: (0xffd060, 1))
+    static let coral = color(light: 0xdc584a, dark: (0xff7a6b, 1), lightIncreased: 0x8c2419, darkIncreased: (0xffa398, 1))
+    static let sky = color(light: 0x2e85c7, dark: (0x4ca6e8, 1), lightIncreased: 0x0f4b7a, darkIncreased: (0x8dcaf5, 1))
+    static let mint = color(light: 0x23925d, dark: (0x38b87c, 1), lightIncreased: 0x0f5533, darkIncreased: (0x6fe0aa, 1))
+    static let lavender = color(light: 0x7a51ae, dark: (0xb795e3, 1), lightIncreased: 0x4f2d7d, darkIncreased: (0xd3bdf2, 1))
+    static let cardShadow = color(light: (0x352c42, 0.06), dark: (0x000000, 0.28), lightIncreased: (0x000000, 0), darkIncreased: (0x000000, 0))
 
     @MainActor
     static var usesLiquidGlassSidebar: Bool {
@@ -38,10 +44,10 @@ enum BrandPalette {
     static func quotaFillColor(for tone: HomeReadingTone, isStale: Bool) -> NSColor {
         if isStale { return tertiaryLabel }
         switch tone {
-        case .neutral: return accentFill
-        case .useSoon: return markBlue
-        case .warning: return StateSymbolColor.warning
-        case .almostOut, .critical: return destructive
+        case .neutral: return mint
+        case .useSoon: return sky
+        case .warning: return honey
+        case .almostOut, .critical: return coral
         }
     }
 
@@ -52,7 +58,7 @@ enum BrandPalette {
             button.title = title
         }
         button.bezelStyle = .rounded
-        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: button.controlSize), weight: .medium)
+        let font = BrandTypography.rounded(size: NSFont.systemFontSize(for: button.controlSize), weight: .semibold)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byTruncatingTail

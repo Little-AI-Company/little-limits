@@ -10,7 +10,6 @@ final class AddAccountSheetController: NSWindowController {
         case google(directory: URL, customLabel: String?)
     }
 
-    private let providers: [Provider]
     private let existingClaudeCount: Int
     private let existingGooglePaths: Set<String>
     private let onRefreshDiscovery: (() -> Void)?
@@ -18,7 +17,8 @@ final class AddAccountSheetController: NSWindowController {
     private var useCurrentCodexLogin = true
     private var googleDirectory: URL = AntigravityCaptureInstallation.defaultConfigurationURL
 
-    private let providerPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let choiceButtons: [ProviderChoiceButton]
+    private var selectedProvider: Provider
     private let nameField = NSTextField(string: "")
     private let bodyContainer = InterfaceControls.stack([], spacing: 10)
     private let explanation = InterfaceControls.label("", size: 12)
@@ -29,10 +29,10 @@ final class AddAccountSheetController: NSWindowController {
     private let checkAgainButton = NSButton(title: "Check Again", target: nil, action: nil)
     private let codexOptionsStack = InterfaceControls.stack([], spacing: 8)
     private let codexCurrentRadio = NSButton(radioButtonWithTitle: "", target: nil, action: nil)
-    private let codexCurrentNote = InterfaceControls.label("Reads this login without changing it.", size: 11)
-    private let codexSeparateRadio = NSButton(radioButtonWithTitle: "Sign in with a different Codex account in Terminal",
+    private let codexCurrentNote = InterfaceControls.label("Nothing about your sign-in changes.", size: 11)
+    private let codexSeparateRadio = NSButton(radioButtonWithTitle: "Sign in with a different account",
                                               target: nil, action: nil)
-    private let codexSeparateNote = InterfaceControls.label("Creates a separate profile so your default CLI login stays unchanged.", size: 11)
+    private let codexSeparateNote = InterfaceControls.label("Opens Terminal to sign in. Your usual Codex sign-in stays the same.", size: 11)
     private let googleDirectoryRow = NSStackView()
     private let googleDirectoryPath = NSTextField(labelWithString: "")
     private let chooseDirectoryButton = NSButton(title: "Choose…", target: nil, action: nil)
@@ -40,18 +40,21 @@ final class AddAccountSheetController: NSWindowController {
     private let proceedButton = PrimaryActionButton(title: "Continue", target: nil, action: nil)
     private var onComplete: ((Choice) -> Void)?
 
-    private static let contentWidth: CGFloat = 420
-    private static let labelWidth: CGFloat = 104
-    private static let margin: CGFloat = 20
+    private static let contentWidth: CGFloat = 440
+    private static let labelWidth: CGFloat = 72
+    private static let margin: CGFloat = 24
 
     init(provider: Provider,
-         availableProviders: [Provider] = [.claude, .codex],
+         availableProviders: [Provider] = Provider.allCases,
          existingClaudeCount: Int = 0,
          existingGooglePaths: Set<String> = [],
          localDiscovery: LocalAccountDiscovery? = nil,
          onRefreshDiscovery: (() -> Void)? = nil) {
-        let choices = availableProviders.isEmpty ? [.claude, .codex] : availableProviders
-        self.providers = choices
+        let choices = availableProviders.isEmpty ? Provider.allCases : availableProviders
+        selectedProvider = choices.contains(provider) ? provider : choices[0]
+        choiceButtons = choices.map {
+            ProviderChoiceButton(provider: $0, description: InterfaceFormatting.providerChoiceDescription($0), purpose: .selection)
+        }
         self.existingClaudeCount = existingClaudeCount
         self.existingGooglePaths = existingGooglePaths
         self.localDiscovery = localDiscovery
@@ -64,31 +67,25 @@ final class AddAccountSheetController: NSWindowController {
         window.backgroundColor = BrandPalette.windowBackground
         window.isReleasedWhenClosed = false
         super.init(window: window)
-        configureControls(initialProvider: provider)
+        configureControls()
         layoutContent()
         updateBody()
     }
 
     required init?(coder: NSCoder) { nil }
 
-    private func configureControls(initialProvider: Provider) {
-        providerPicker.removeAllItems()
-        for provider in providers {
-            let item = NSMenuItem(title: InterfaceFormatting.provider(provider), action: nil, keyEquivalent: "")
-            item.image = ProviderIcons.images[provider]
-            providerPicker.menu?.addItem(item)
+    private func configureControls() {
+        for button in choiceButtons {
+            button.target = self
+            button.action = #selector(selectProvider(_:))
         }
-        providerPicker.selectItem(at: providers.firstIndex(of: initialProvider) ?? 0)
-        providerPicker.target = self
-        providerPicker.action = #selector(selectProvider(_:))
-        providerPicker.setAccessibilityLabel("Provider")
 
-        nameField.placeholderString = "Work, Personal, Studio"
+        nameField.placeholderString = "Optional, such as Work or Personal"
         nameField.maximumNumberOfLines = 1
         nameField.lineBreakMode = .byTruncatingTail
         nameField.target = self
         nameField.action = #selector(submitFromField(_:))
-        nameField.setAccessibilityLabel("Account name, optional")
+        nameField.setAccessibilityLabel("Nickname, optional")
 
         explanation.textColor = BrandPalette.secondaryLabel
         explanation.preferredMaxLayoutWidth = Self.contentWidth
@@ -100,7 +97,7 @@ final class AddAccountSheetController: NSWindowController {
         codexMissingIcon.contentTintColor = StateSymbolColor.warning
         codexMissingIcon.setContentHuggingPriority(.required, for: .horizontal)
         codexMissingIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
-        codexMissingLabel.stringValue = "Codex CLI was not found on this Mac. Install Codex CLI or the Codex app, then check again."
+        codexMissingLabel.stringValue = "Codex is not on this Mac yet. Install it, then choose Check Again."
         codexMissingLabel.textColor = BrandPalette.label
         codexMissingLabel.preferredMaxLayoutWidth = Self.contentWidth - 24
         codexMissingRow.setViews([codexMissingIcon, codexMissingLabel], in: .leading)
@@ -125,9 +122,9 @@ final class AddAccountSheetController: NSWindowController {
         codexOptionsStack.addArrangedSubview(currentGroup)
         codexOptionsStack.addArrangedSubview(separateGroup)
 
-        let directoryLabel = InterfaceControls.label("Directory:", size: 13)
+        let directoryLabel = InterfaceControls.label("Folder", size: 13)
         directoryLabel.textColor = BrandPalette.label
-        directoryLabel.alignment = .right
+        directoryLabel.alignment = .left
         directoryLabel.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
 
         googleDirectoryPath.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
@@ -135,7 +132,7 @@ final class AddAccountSheetController: NSWindowController {
         googleDirectoryPath.lineBreakMode = .byTruncatingMiddle
         googleDirectoryPath.maximumNumberOfLines = 1
         googleDirectoryPath.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        googleDirectoryPath.setAccessibilityLabel("Antigravity CLI directory")
+        googleDirectoryPath.setAccessibilityLabel("Antigravity folder")
 
         chooseDirectoryButton.target = self
         chooseDirectoryButton.action = #selector(chooseGoogleDirectory(_:))
@@ -158,16 +155,17 @@ final class AddAccountSheetController: NSWindowController {
 
     private func layoutContent() {
         guard let window, let root = window.contentView else { return }
-        let title = InterfaceControls.label("Add Account", size: 15, weight: .semibold)
+        let title = InterfaceControls.label("Which account would you like to add?")
+        title.font = BrandTypography.rounded(size: 20, weight: .bold)
         title.textColor = BrandPalette.label
 
-        let providerLabel = formLabel("Provider:")
-        let providerRow = NSStackView(views: [providerLabel, providerPicker])
-        providerRow.orientation = .horizontal
-        providerRow.alignment = .firstBaseline
-        providerRow.spacing = 8
+        let choices = InterfaceControls.stack(choiceButtons, spacing: 8)
+        choices.setAccessibilityElement(true)
+        choices.setAccessibilityRole(.radioGroup)
+        choices.setAccessibilityLabel("Account type")
+        for button in choiceButtons { button.widthAnchor.constraint(equalTo: choices.widthAnchor).isActive = true }
 
-        let nameLabel = formLabel("Name (optional):")
+        let nameLabel = formLabel("Nickname")
         let nameRow = NSStackView(views: [nameLabel, nameField])
         nameRow.orientation = .horizontal
         nameRow.alignment = .firstBaseline
@@ -183,8 +181,9 @@ final class AddAccountSheetController: NSWindowController {
         buttons.orientation = .horizontal
         buttons.spacing = 10
 
-        let content = InterfaceControls.stack([title, providerRow, nameRow, bodyContainer, buttons], spacing: 12)
-        content.setCustomSpacing(14, after: title)
+        let content = InterfaceControls.stack([title, choices, nameRow, bodyContainer, buttons], spacing: 12)
+        content.setCustomSpacing(16, after: title)
+        content.setCustomSpacing(18, after: choices)
         content.setCustomSpacing(18, after: bodyContainer)
         content.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(content)
@@ -195,6 +194,7 @@ final class AddAccountSheetController: NSWindowController {
             content.topAnchor.constraint(equalTo: root.topAnchor, constant: Self.margin),
             content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -Self.margin),
             content.widthAnchor.constraint(equalToConstant: Self.contentWidth),
+            choices.widthAnchor.constraint(equalTo: content.widthAnchor),
             nameRow.widthAnchor.constraint(equalTo: content.widthAnchor),
             bodyContainer.widthAnchor.constraint(equalTo: content.widthAnchor),
             explanation.widthAnchor.constraint(equalTo: bodyContainer.widthAnchor),
@@ -205,14 +205,14 @@ final class AddAccountSheetController: NSWindowController {
             buttons.trailingAnchor.constraint(equalTo: content.trailingAnchor)
         ])
 
-        window.initialFirstResponder = providerPicker
+        window.initialFirstResponder = nameField
         window.recalculateKeyViewLoop()
     }
 
     private func formLabel(_ text: String) -> NSTextField {
         let label = InterfaceControls.label(text, size: 13)
         label.textColor = BrandPalette.label
-        label.alignment = .right
+        label.alignment = .left
         label.setContentHuggingPriority(.required, for: .horizontal)
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
@@ -249,11 +249,6 @@ final class AddAccountSheetController: NSWindowController {
         }
     }
 
-    private var selectedProvider: Provider {
-        let index = providerPicker.indexOfSelectedItem
-        return providers.indices.contains(index) ? providers[index] : .claude
-    }
-
     private var normalizedCustomLabel: String? {
         let trimmed = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
@@ -286,6 +281,7 @@ final class AddAccountSheetController: NSWindowController {
     }
 
     private func updateBody() {
+        for button in choiceButtons { button.isChosen = button.provider == selectedProvider }
         explanation.isHidden = true
         secondaryTip.isHidden = true
         codexMissingRow.isHidden = true
@@ -297,37 +293,37 @@ final class AddAccountSheetController: NSWindowController {
 
         switch selectedProvider {
         case .claude:
-            explanation.stringValue = "Signs in on claude.ai in your browser. Connect API Credits later on the account page."
+            explanation.stringValue = "Next, your browser opens claude.ai. Sign in there and come back."
             explanation.isHidden = false
             if existingClaudeCount > 0 {
-                secondaryTip.stringValue = "Adding another Claude account? You can copy the sign-in link on the next step for a private window or another browser profile."
+                secondaryTip.stringValue = "Adding a second Claude account? Copy the link on the next step and open it in a private window."
                 secondaryTip.isHidden = false
             }
-            proceedButton.title = "Sign In in Browser…"
+            proceedButton.title = "Continue in Browser…"
 
         case .codex:
             guard let discovery = localDiscovery else {
-                explanation.stringValue = "Checking Codex CLI on this Mac…"
+                explanation.stringValue = "Looking for Codex on this Mac…"
                 explanation.isHidden = false
-                proceedButton.title = "Open Terminal Sign-In…"
+                proceedButton.title = "Continue in Terminal…"
                 break
             }
             if !discovery.codexExecutableAvailable {
                 codexMissingRow.isHidden = false
                 checkAgainButton.isHidden = false
-                proceedButton.title = "Open Terminal Sign-In…"
+                proceedButton.title = "Continue in Terminal…"
                 proceedButton.isEnabled = false
             } else if let login = discovery.codexCurrentLogin, !discovery.codexDefaultAlreadyImported {
-                let identity = login.email ?? "signed-in account"
-                codexCurrentRadio.title = "Use current Codex CLI login (\(identity))"
+                let identity = login.email ?? "signed in on this Mac"
+                codexCurrentRadio.title = "Use the account on this Mac (\(identity))"
                 codexCurrentRadio.state = useCurrentCodexLogin ? .on : .off
                 codexSeparateRadio.state = useCurrentCodexLogin ? .off : .on
                 codexOptionsStack.isHidden = false
-                proceedButton.title = useCurrentCodexLogin ? "Add Account" : "Open Terminal Sign-In…"
+                proceedButton.title = useCurrentCodexLogin ? "Add Account" : "Continue in Terminal…"
             } else {
-                explanation.stringValue = "Signs in to a separate Codex profile in Terminal. Your default Codex CLI login is not changed."
+                explanation.stringValue = "Next, Terminal opens so you can sign in. Your usual Codex sign-in stays the same."
                 explanation.isHidden = false
-                proceedButton.title = "Open Terminal Sign-In…"
+                proceedButton.title = "Continue in Terminal…"
             }
 
         case .google:
@@ -337,11 +333,11 @@ final class AddAccountSheetController: NSWindowController {
             googleDirectoryRow.isHidden = false
             let alreadyConnected = existingGooglePaths.contains(normalizedGoogleDirectoryPath)
             if alreadyConnected {
-                explanation.stringValue = "This Antigravity directory is already connected. Choose another directory."
+                explanation.stringValue = "This folder is already connected. Choose another one."
                 explanation.textColor = BrandPalette.destructive
                 proceedButton.isEnabled = false
             } else {
-                explanation.stringValue = "Reads quota from the Antigravity CLI status line on this Mac without touching your Google login."
+                explanation.stringValue = "Little Limits reads what Antigravity shares on this Mac. Your Google sign-in is never touched."
             }
             explanation.isHidden = false
             proceedButton.title = "Add Account"
@@ -368,9 +364,9 @@ final class AddAccountSheetController: NSWindowController {
         let alert = NSAlert()
         alert.messageText = "Add Codex Account"
         let identity = login.email.map { " as \($0)" } ?? ""
-        alert.informativeText = "The Codex CLI on this Mac is signed in\(identity). Little Limits can read that login without changing it.\n\nA ChatGPT web or desktop-app login is only reusable when the Codex CLI on this Mac is signed in."
-        alert.addButton(withTitle: login.email.map { "Use Current Codex Login (\($0))" } ?? "Use Current Codex Login")
-        alert.addButton(withTitle: "Sign In with a Different Account…")
+        alert.informativeText = "Codex on this Mac is signed in\(identity). Little Limits can use that sign-in without changing it."
+        alert.addButton(withTitle: login.email.map { "Use This Account (\($0))" } ?? "Use This Account")
+        alert.addButton(withTitle: "Use a Different Account…")
         alert.addButton(withTitle: "Cancel")
         let response = await withCheckedContinuation { continuation in
             alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
@@ -382,7 +378,10 @@ final class AddAccountSheetController: NSWindowController {
         }
     }
 
-    @objc private func selectProvider(_ sender: Any?) { updateBody() }
+    @objc private func selectProvider(_ sender: ProviderChoiceButton) {
+        selectedProvider = sender.provider
+        updateBody()
+    }
 
     @objc private func selectCodexMode(_ sender: NSButton) {
         useCurrentCodexLogin = sender === codexCurrentRadio
@@ -405,7 +404,7 @@ final class AddAccountSheetController: NSWindowController {
         panel.showsHiddenFiles = true
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini", isDirectory: true)
         panel.prompt = "Choose"
-        panel.message = "Choose the Antigravity CLI configuration directory for this Google account."
+        panel.message = "Choose the Antigravity folder for this Google account."
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in

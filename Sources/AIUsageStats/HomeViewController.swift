@@ -52,7 +52,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
     private var forecastMode: HomeForecastMode = .pooled
     private var latestForecastSummaries: [Provider: (summary: String, isAlert: Bool, toolTip: String)] = [:]
     private var totalsTitle: NSTextField?
-    private var totalsDivider: NSBox?
+    private var attentionCard: CardSurfaceView?
     private var calendarTitle: NSTextField?
     private let calendarPeriodLabel = HomeText.label("", size: 13, color: BrandPalette.secondaryLabel)
     private let calendarNavControl = NSSegmentedControl(images: [], trackingMode: .momentary, target: nil, action: nil)
@@ -62,21 +62,24 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
     private let sortPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let attentionStack = NSStackView()
     private let emptyPeriodLabel = NSTextField(labelWithString: HomeInterfaceFormatting.emptyPeriodText)
-    private let emptyGlyphView = NSImageView()
+    private let mascotView = NSImageView()
     private let stateTitle = NSTextField(labelWithString: "")
     private let stateMessage = NSTextField(wrappingLabelWithString: "")
     private let stateDetail = NSTextField(wrappingLabelWithString: "")
-    private let connectingLabel = NSTextField(labelWithString: "Connecting account…")
-    private let addClaudeButton = PrimaryActionButton(title: "Add Claude Account…", target: nil, action: nil)
-    private let addCodexButton = NSButton(title: "Add Codex Account…", target: nil, action: nil)
-    private let addGoogleButton = NSButton(title: "Add Google Account…", target: nil, action: nil)
+    private let connectingLabel = NSTextField(labelWithString: "Connecting your account…")
+    private let addClaudeButton = ProviderChoiceButton(provider: .claude, description: InterfaceFormatting.providerChoiceDescription(.claude),
+                                                       purpose: .action)
+    private let addCodexButton = ProviderChoiceButton(provider: .codex, description: InterfaceFormatting.providerChoiceDescription(.codex),
+                                                      purpose: .action)
+    private let addGoogleButton = ProviderChoiceButton(provider: .google, description: InterfaceFormatting.providerChoiceDescription(.google),
+                                                       purpose: .action)
     private let addButtons = NSStackView()
     private let discoveryRow = NSStackView()
     private let discoveryIcon = HomePassImageView()
     private let discoveryLabel = HomeText.label("", size: 12, color: BrandPalette.secondaryLabel)
     private let discoveryConnectButton = NSButton(title: "Connect", target: nil, action: nil)
-    private let retryButton = PrimaryActionButton(title: "Retry Loading Accounts", target: nil, action: nil)
-    private let demoLabel = NSTextField(labelWithString: "Example accounts")
+    private let retryButton = PrimaryActionButton(title: "Try Again", target: nil, action: nil)
+    private let demoLabel = NSTextField(labelWithString: "These are example accounts.")
     private let readings = NSStackView()
     private let stateStack = NSStackView()
     private let scroll = NSScrollView()
@@ -90,9 +93,9 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
             let demoHasForecast = !CommandLine.arguments.contains("--demo-empty")
                 && !CommandLine.arguments.contains("--demo-load-error")
             forecastHistory = HomeForecastHistory(source: demoHasForecast ? .demonstration
-                : .unavailable("The demonstration has no quota history."))
+                : .unavailable("The example accounts have no past usage."))
         } else {
-            forecastHistory = HomeForecastHistory(source: .unavailable(model.historyDatabaseError ?? "Quota history is unavailable."))
+            forecastHistory = HomeForecastHistory(source: .unavailable(model.historyDatabaseError ?? "Your past usage could not be opened."))
         }
         super.init(nibName: nil, bundle: nil)
         forecastHistory.onChange = { [weak self] in
@@ -133,7 +136,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
 
         readings.orientation = .vertical
         readings.alignment = .leading
-        readings.spacing = 10
+        readings.spacing = 20
         readings.detachesHiddenViews = true
         readings.translatesAutoresizingMaskIntoConstraints = false
 
@@ -145,30 +148,21 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         attentionStack.setAccessibilityRole(.group)
         attentionStack.setAccessibilityLabel("Accounts needing attention")
 
-        let totalsTitle = sectionTitle("Weekly Totals")
+        let totalsTitle = sectionTitle("Room Left This Week")
         self.totalsTitle = totalsTitle
-        let totalsDivider = InterfaceControls.separator()
-        self.totalsDivider = totalsDivider
-
         let accountUsageHeader = makeAccountUsageHeader()
-        let tableDivider = InterfaceControls.separator()
-        let forecastDivider = InterfaceControls.separator()
         let calendarHeader = makeCalendarHeader()
 
-        for item in [totalsTitle, totalsView, totalsDivider,
-                     accountUsageHeader, attentionStack, tableView, tableDivider,
-                     forecastView, forecastDivider,
-                     calendarHeader, emptyPeriodLabel, calendarView, demoLabel] {
+        let attentionCard = CardSurfaceView(content: attentionStack, padding: 14)
+        self.attentionCard = attentionCard
+        let accountCard = CardSurfaceView(content: cardColumn([accountUsageHeader, tableView], spacing: 12))
+        let forecastCard = CardSurfaceView(content: forecastView)
+        let calendarCard = CardSurfaceView(content: cardColumn([calendarHeader, emptyPeriodLabel, calendarView], spacing: 14))
+
+        for item in [attentionCard, totalsTitle, totalsView, accountCard, calendarCard, forecastCard, demoLabel] {
             readings.addArrangedSubview(item)
         }
-        readings.setCustomSpacing(18, after: totalsView)
-        readings.setCustomSpacing(18, after: totalsDivider)
-        readings.setCustomSpacing(10, after: attentionStack)
-        readings.setCustomSpacing(18, after: tableView)
-        readings.setCustomSpacing(18, after: tableDivider)
-        readings.setCustomSpacing(18, after: forecastView)
-        readings.setCustomSpacing(18, after: forecastDivider)
-        readings.setCustomSpacing(16, after: calendarView)
+        readings.setCustomSpacing(12, after: totalsTitle)
 
         stateStack.orientation = .vertical
         stateStack.alignment = .centerX
@@ -176,23 +170,22 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         stateStack.detachesHiddenViews = true
         stateStack.translatesAutoresizingMaskIntoConstraints = false
 
-        emptyGlyphView.image = StatusItemImage.appGlyph
-        emptyGlyphView.imageScaling = .scaleProportionallyUpOrDown
-        emptyGlyphView.contentTintColor = BrandPalette.label
-        emptyGlyphView.translatesAutoresizingMaskIntoConstraints = false
-        emptyGlyphView.setAccessibilityElement(false)
+        mascotView.image = BrandArtwork.mascot
+        mascotView.imageScaling = .scaleProportionallyUpOrDown
+        mascotView.translatesAutoresizingMaskIntoConstraints = false
+        mascotView.setAccessibilityElement(false)
         NSLayoutConstraint.activate([
-            emptyGlyphView.widthAnchor.constraint(equalToConstant: 52),
-            emptyGlyphView.heightAnchor.constraint(equalToConstant: 46)
+            mascotView.widthAnchor.constraint(equalToConstant: 128),
+            mascotView.heightAnchor.constraint(equalToConstant: 128)
         ])
 
-        stateTitle.font = .systemFont(ofSize: 26, weight: .semibold)
+        stateTitle.font = BrandTypography.rounded(size: 30, weight: .bold)
         stateTitle.textColor = BrandPalette.label
         stateTitle.alignment = .center
-        stateMessage.font = .systemFont(ofSize: 13)
+        stateMessage.font = .systemFont(ofSize: 15)
         stateMessage.textColor = BrandPalette.secondaryLabel
         stateMessage.alignment = .center
-        stateMessage.preferredMaxLayoutWidth = 480
+        stateMessage.preferredMaxLayoutWidth = 440
         stateDetail.font = .systemFont(ofSize: 11)
         stateDetail.textColor = BrandPalette.secondaryLabel
         stateDetail.alignment = .center
@@ -204,8 +197,8 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         connectingLabel.alignment = .center
         connectingLabel.isHidden = true
 
-        addButtons.orientation = .horizontal
-        addButtons.spacing = 12
+        addButtons.orientation = .vertical
+        addButtons.spacing = 10
         addButtons.detachesHiddenViews = true
         addButtons.addArrangedSubview(addClaudeButton)
         addButtons.addArrangedSubview(addCodexButton)
@@ -223,10 +216,10 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         discoveryRow.addArrangedSubview(discoveryConnectButton)
         discoveryRow.isHidden = true
 
-        for item in [emptyGlyphView, stateTitle, stateMessage, stateDetail, addButtons, connectingLabel, discoveryRow, retryButton] {
+        for item in [mascotView, stateTitle, stateMessage, stateDetail, addButtons, connectingLabel, discoveryRow, retryButton] {
             stateStack.addArrangedSubview(item)
         }
-        stateStack.setCustomSpacing(12, after: emptyGlyphView)
+        stateStack.setCustomSpacing(12, after: mascotView)
         stateStack.setCustomSpacing(20, after: stateDetail)
         stateStack.setCustomSpacing(14, after: addButtons)
 
@@ -246,15 +239,14 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
             stateStack.centerYAnchor.constraint(equalTo: document.centerYAnchor),
             stateStack.widthAnchor.constraint(lessThanOrEqualTo: document.widthAnchor, constant: -(margin * 2)),
             totalsView.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            totalsDivider.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            accountUsageHeader.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            attentionStack.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            tableView.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            tableDivider.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            forecastView.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            forecastDivider.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            calendarHeader.widthAnchor.constraint(equalTo: readings.widthAnchor),
-            calendarView.widthAnchor.constraint(equalTo: readings.widthAnchor),
+            attentionCard.widthAnchor.constraint(equalTo: readings.widthAnchor),
+            accountCard.widthAnchor.constraint(equalTo: readings.widthAnchor),
+            forecastCard.widthAnchor.constraint(equalTo: readings.widthAnchor),
+            calendarCard.widthAnchor.constraint(equalTo: readings.widthAnchor),
+            addButtons.widthAnchor.constraint(equalToConstant: 440),
+            addClaudeButton.widthAnchor.constraint(equalTo: addButtons.widthAnchor),
+            addCodexButton.widthAnchor.constraint(equalTo: addButtons.widthAnchor),
+            addGoogleButton.widthAnchor.constraint(equalTo: addButtons.widthAnchor),
             stateMessage.widthAnchor.constraint(lessThanOrEqualTo: stateStack.widthAnchor),
             stateDetail.widthAnchor.constraint(lessThanOrEqualTo: stateStack.widthAnchor)
         ])
@@ -370,7 +362,6 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
             totalsView.apply([])
             totalsView.isHidden = true
             totalsTitle?.isHidden = true
-            totalsDivider?.isHidden = true
         } else {
             let summaries = HomeInterfaceFormatting.providerSummaries(
                 overview,
@@ -382,7 +373,6 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
             let hideTotals = summaries.isEmpty
             totalsView.isHidden = hideTotals
             totalsTitle?.isHidden = hideTotals
-            totalsDivider?.isHidden = hideTotals
         }
     }
 
@@ -390,7 +380,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
     func focusInitialControl() -> Bool {
         if !isViewLoaded { _ = view }
         guard let window = view.window, !showsReadings else { return false }
-        for button in [addClaudeButton, retryButton] where !stateStack.isHidden && !button.isHiddenOrHasHiddenAncestor && button.isEnabled {
+        for button in [addClaudeButton, retryButton] as [NSButton] where !stateStack.isHidden && !button.isHiddenOrHasHiddenAncestor && button.isEnabled {
             window.makeFirstResponder(button)
             return true
         }
@@ -450,10 +440,10 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
             item = NSToolbarItem(itemIdentifier: identifier)
             item.view = popUp
             item.label = "Accounts"
-            item.toolTip = "Filter Home by all accounts, one provider, or a single account."
+            item.toolTip = "Choose which accounts to show."
         case .homeRefreshAll:
             item = NSToolbarItem(itemIdentifier: identifier)
-            item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh All")
+            item.title = "Refresh"
             item.label = "Refresh All"
             item.isBordered = true
             item.target = nil
@@ -482,7 +472,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         if let refresh = toolbarItems[.homeRefreshAll] {
             let enabled = !model.isDemo && !model.profiles.isEmpty && !model.isRefreshing && !model.isChangingAccounts
             if refresh.isEnabled != enabled { refresh.isEnabled = enabled }
-            let help = model.isRefreshing ? "Refreshing every account…" : "Read every account again."
+            let help = model.isRefreshing ? "Checking every account…" : "Check every account again."
             if refresh.toolTip != help { refresh.toolTip = help }
         }
         if let item = toolbarItems[.homeAccountFilter], let popUp = item.view as? NSPopUpButton {
@@ -697,10 +687,10 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
     // MARK: Content
 
     private func makeAccountUsageHeader() -> NSView {
-        let title = sectionTitle("Account Usage")
+        let title = sectionTitle("Your Accounts")
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let sortLabel = HomeText.label("Sort:", size: 12, color: BrandPalette.secondaryLabel)
+        let sortLabel = HomeText.label("Sort by", size: 12, color: BrandPalette.secondaryLabel)
         sortLabel.setContentHuggingPriority(.required, for: .horizontal)
         sortLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -740,11 +730,23 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         return header
     }
 
+    private func cardColumn(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+        let column = NSStackView(views: views)
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = spacing
+        column.detachesHiddenViews = true
+        for view in views { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
+        return column
+    }
+
     private func configureControls() {
-        bind(retryButton, action: #selector(retryLoad(_:)), help: "Try loading accounts again.")
-        bind(addClaudeButton, action: #selector(addClaudeAccount(_:)), help: "Sign in to a Claude account.")
-        bind(addCodexButton, action: #selector(addCodexAccount(_:)), help: "Add a Codex account signed in with the Codex CLI.")
-        bind(addGoogleButton, action: #selector(addGoogleAccount(_:)), help: "Add a Google account from Antigravity CLI.")
+        bind(retryButton, action: #selector(retryLoad(_:)), help: "Open your saved accounts again.")
+        for (button, action) in [(addClaudeButton, #selector(addClaudeAccount(_:))), (addCodexButton, #selector(addCodexAccount(_:))),
+                                 (addGoogleButton, #selector(addGoogleAccount(_:)))] {
+            button.target = self
+            button.action = action
+        }
         addClaudeButton.keyEquivalent = "\r"
         retryButton.keyEquivalent = "\r"
 
@@ -753,14 +755,14 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
         discoveryConnectButton.bezelStyle = .rounded
         discoveryConnectButton.controlSize = .small
         discoveryConnectButton.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
-        discoveryConnectButton.setAccessibilityHelp("Connect your current Codex CLI login without signing in again.")
+        discoveryConnectButton.setAccessibilityHelp("Connect the Codex sign-in already on this Mac.")
 
         sortPopUp.controlSize = .small
         sortPopUp.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
         sortPopUp.target = self
         sortPopUp.action = #selector(chooseAccountSortOrder(_:))
         sortPopUp.setAccessibilityLabel("Sort accounts")
-        sortPopUp.toolTip = "Choose the order of accounts in the table."
+        sortPopUp.toolTip = "Choose which account comes first."
         let sortMenu = NSMenu()
         for (index, order) in AccountSortOrder.allCases.enumerated() {
             let item = NSMenuItem(title: order.title, action: #selector(chooseAccountSortOrder(_:)), keyEquivalent: "")
@@ -849,7 +851,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
     private func applyPlaceholder(loaded: Bool, failed: Bool, hasAccounts: Bool) {
         let canChange = loaded && !model.isDemo && !model.isChangingAccounts
         if failed {
-            emptyGlyphView.isHidden = true
+            mascotView.isHidden = true
             stateTitle.isHidden = false
             stateTitle.stringValue = HomeInterfaceFormatting.loadErrorTitle
             stateMessage.stringValue = HomeInterfaceFormatting.loadErrorMessage
@@ -861,7 +863,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
             retryButton.isHidden = false
             retryButton.isEnabled = loaded && onRetryAccountLoad != nil
         } else if !hasAccounts && !loaded {
-            emptyGlyphView.isHidden = true
+            mascotView.isHidden = true
             stateTitle.isHidden = true
             stateMessage.stringValue = HomeInterfaceFormatting.loadingMessage
             stateDetail.isHidden = true
@@ -870,7 +872,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
             discoveryRow.isHidden = true
             retryButton.isHidden = true
         } else if !hasAccounts {
-            emptyGlyphView.isHidden = false
+            mascotView.isHidden = false
             stateTitle.isHidden = false
             stateTitle.stringValue = HomeInterfaceFormatting.addAccountTitle
             stateMessage.stringValue = HomeInterfaceFormatting.addAccountMessage(includesGoogle: model.allowsGoogleAccounts)
@@ -890,8 +892,8 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
                 discoveryIcon.contentTintColor = BrandPalette.label
                 discoveryIcon.isHidden = icon == nil
                 let who = login.email?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let labelName = (who?.isEmpty == false ? who! : "signed-in account")
-                discoveryLabel.stringValue = "Found Codex CLI login (\(labelName))"
+                let labelName = (who?.isEmpty == false ? who! : "an account without an email")
+                discoveryLabel.stringValue = "Codex is already signed in on this Mac as \(labelName)."
                 discoveryConnectButton.isEnabled = canChange && onQuickConnectCodexCurrentLogin != nil
                 discoveryRow.isHidden = false
             } else {
@@ -902,7 +904,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
     }
 
     private func applyAttention(_ items: [HomeAttentionItem]) {
-        attentionStack.isHidden = items.isEmpty
+        attentionCard?.isHidden = items.isEmpty
         guard items != attentionItems else { return }
         attentionItems = items
         for view in attentionStack.arrangedSubviews {
@@ -923,8 +925,8 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
             let accessibility: String
             switch item.action {
             case .allowKeychain:
-                title = "Allow Keychain…"
-                accessibility = "Allow Keychain access for \(item.account)"
+                title = "Allow Access…"
+                accessibility = "Allow access for \(item.account)"
             case .reconnect:
                 title = "Reconnect…"
                 accessibility = "Reconnect \(item.account)"
@@ -1086,7 +1088,7 @@ final class HomeViewController: NSViewController, NSPopoverDelegate, NSMenuItemV
 
     private func sectionTitle(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 15, weight: .semibold)
+        label.font = BrandTypography.sectionTitle
         label.textColor = BrandPalette.label
         label.setAccessibilityRole(.staticText)
         return label

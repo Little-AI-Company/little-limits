@@ -15,9 +15,9 @@ final class AccountHistoryModel {
 
         var title: String {
             switch self {
-            case .day: "24h"
-            case .week: "7d"
-            case .month: "30d"
+            case .day: "1 Day"
+            case .week: "7 Days"
+            case .month: "30 Days"
             }
         }
 
@@ -88,7 +88,7 @@ final class AccountHistoryModel {
             pacePrimary: "Unknown",
             paceSecondary: nil,
             paceIsDestructive: false,
-            limitHitsPrimary: "None in 7d",
+            limitHitsPrimary: "None in 7 days",
             limitHitsSecondary: nil,
             historySegments: [],
             projectionPoints: [],
@@ -99,8 +99,8 @@ final class AccountHistoryModel {
             endDate: Date(),
             now: Date(),
             showsProjection: false,
-            accessibilityLabel: "Quota history unavailable.",
-            emptyMessage: "Quota history appears after a few readings.")
+            accessibilityLabel: "No usage history yet.",
+            emptyMessage: "Your history appears here after a few readings.")
     }
 
     private struct LoadKey: Equatable {
@@ -281,7 +281,7 @@ final class AccountHistoryModel {
                 pacePrimary: "Unknown",
                 paceSecondary: nil,
                 paceIsDestructive: false,
-                limitHitsPrimary: "None in \(selectedRange.title)",
+                limitHitsPrimary: "None in \(selectedRange.title.lowercased())",
                 limitHitsSecondary: nil,
                 historySegments: [],
                 projectionPoints: [],
@@ -292,8 +292,8 @@ final class AccountHistoryModel {
                 endDate: now,
                 now: now,
                 showsProjection: false,
-                accessibilityLabel: "Quota history unavailable.",
-                emptyMessage: "Quota history appears after a few readings.")
+                accessibilityLabel: "No usage history yet.",
+                emptyMessage: "Your history appears here after a few readings.")
             return
         }
 
@@ -388,16 +388,16 @@ final class AccountHistoryModel {
         if let drain24h {
             burnRatePrimary = "About \(HomeInterfaceFormatting.percentText(drain24h.percentPerHour)) per hour"
             if let drain7d {
-                burnRateSecondary = "7d avg \(HomeInterfaceFormatting.percentText(drain7d.percentPerHour))/hr"
+                burnRateSecondary = "Usually \(HomeInterfaceFormatting.percentText(drain7d.percentPerHour)) per hour"
             } else if drain24h.isShortLookback {
-                burnRateSecondary = "From \(UsageFormatting.countdown(to: now.addingTimeInterval(drain24h.lookback), now: now))"
+                burnRateSecondary = "Based on the last \(UsageFormatting.countdown(to: now.addingTimeInterval(drain24h.lookback), now: now))"
             } else {
-                burnRateSecondary = "Last 24 hours"
+                burnRateSecondary = "Based on the last 24 hours"
             }
         } else {
             burnRatePrimary = "Unknown"
-            burnRateSecondary = drain7d.map { "7d avg \(HomeInterfaceFormatting.percentText($0.percentPerHour))/hr" }
-                ?? "Needs 2 readings in 24h"
+            burnRateSecondary = drain7d.map { "Usually \(HomeInterfaceFormatting.percentText($0.percentPerHour)) per hour" }
+                ?? "Needs a few more readings"
         }
 
         let pacePrimary: String
@@ -406,20 +406,20 @@ final class AccountHistoryModel {
         if let fullProjection {
             if let zeroAt = fullProjection.reachesZeroAt {
                 pacePrimary = zeroAt <= now
-                    ? "At 0% now"
-                    : "Reaches 0% \(HomeInterfaceFormatting.leadingSchedule(zeroAt, now: now, calendar: calendar))"
+                    ? "Used up right now"
+                    : "Runs out \(HomeInterfaceFormatting.leadingSchedule(zeroAt, now: now, calendar: calendar))"
                 paceSecondary = activeWindow?.resetsAt.map {
                     "Resets \(HomeInterfaceFormatting.scheduleText($0, now: now, calendar: calendar))"
                 }
                 paceIsDestructive = true
             } else if let remainingAtReset = fullProjection.remainingAtReset {
-                pacePrimary = "~\(RemainingPercentText.format(remainingAtReset)) left at reset"
+                pacePrimary = "About \(RemainingPercentText.format(remainingAtReset)) left at reset"
                 paceSecondary = activeWindow?.resetsAt.map {
                     "Resets \(HomeInterfaceFormatting.scheduleText($0, now: now, calendar: calendar))"
                 }
                 paceIsDestructive = false
             } else {
-                pacePrimary = "Stays above 0%"
+                pacePrimary = "Should last"
                 paceSecondary = nil
                 paceIsDestructive = false
             }
@@ -428,7 +428,7 @@ final class AccountHistoryModel {
             if let resetsAt = activeWindow?.resetsAt {
                 paceSecondary = resetsAt > now
                     ? "Resets in \(UsageFormatting.countdown(to: resetsAt, now: now))"
-                    : "Reset due"
+                    : "Reset time passed"
             } else {
                 paceSecondary = nil
             }
@@ -440,13 +440,13 @@ final class AccountHistoryModel {
         }
 
         let limitHitsPrimary = exhaustionCount == 0
-            ? "None in \(selectedRange.title)"
-            : "\(exhaustionCount) hit\(exhaustionCount == 1 ? "" : "s") in \(selectedRange.title)"
-        let limitHitsSecondary: String? = exhaustionCount > 0 ? "Reached 0%" : nil
+            ? "None in \(selectedRange.title.lowercased())"
+            : "\(exhaustionCount) time\(exhaustionCount == 1 ? "" : "s") in \(selectedRange.title.lowercased())"
+        let limitHitsSecondary: String? = nil
 
         let hasData = totalHistoryPoints >= 2 || projectionPoints.count >= 2
-        let accessibility = "\(chosenWindow.title) quota history over \(selectedRange.title). "
-            + "Burn rate \(burnRatePrimary). At this pace \(pacePrimary). Limit hits \(limitHitsPrimary)."
+        let accessibility = "\(chosenWindow.title) usage history over \(selectedRange.title.lowercased()). "
+            + "Lately \(burnRatePrimary). If you keep going \(pacePrimary). Ran out \(limitHitsPrimary)."
 
         display = DisplayState(
             windowOptions: options,
@@ -470,7 +470,7 @@ final class AccountHistoryModel {
             now: now,
             showsProjection: !projectionPoints.isEmpty,
             accessibilityLabel: accessibility,
-            emptyMessage: "Quota history appears after a few readings.")
+            emptyMessage: "Your history appears here after a few readings.")
     }
 
     private static func historyProvider(for provider: Provider) -> HistoryProvider {

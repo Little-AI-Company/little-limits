@@ -10,7 +10,7 @@ struct AccountHistoryView: View {
 
     var body: some View {
         let display = model.display
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             header(display: display)
             if display.hasData {
                 kpiStrip(display: display)
@@ -31,7 +31,7 @@ struct AccountHistoryView: View {
     private func header(display: AccountHistoryModel.DisplayState) -> some View {
         HStack(alignment: .center, spacing: 10) {
             Text("Usage History")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 17, weight: .bold, design: .rounded))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             if display.windowOptions.count > 1 {
@@ -47,7 +47,7 @@ struct AccountHistoryView: View {
                 .pickerStyle(.menu)
                 .controlSize(.small)
                 .fixedSize()
-                .accessibilityLabel("Quota window")
+                .accessibilityLabel("Limit to show")
             }
             if !display.windowOptions.isEmpty {
                 Picker("Range", selection: $model.selectedRange) {
@@ -67,17 +67,17 @@ struct AccountHistoryView: View {
     private func kpiStrip(display: AccountHistoryModel.DisplayState) -> some View {
         HStack(alignment: .top, spacing: 28) {
             kpiItem(
-                title: "Burn rate",
+                title: "Lately",
                 primary: display.burnRatePrimary,
                 secondary: display.burnRateSecondary,
                 isDestructive: false)
             kpiItem(
-                title: display.showsProjection ? "At this pace" : "Current window",
+                title: display.showsProjection ? "If you keep going" : "Right now",
                 primary: display.pacePrimary,
                 secondary: display.paceSecondary,
                 isDestructive: display.paceIsDestructive)
             kpiItem(
-                title: "Limit hits",
+                title: "Ran out",
                 primary: display.limitHitsPrimary,
                 secondary: display.limitHitsSecondary,
                 isDestructive: false)
@@ -89,15 +89,15 @@ struct AccountHistoryView: View {
     private func kpiItem(title: String, primary: String, secondary: String?, isDestructive: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundStyle(Color(nsColor: BrandPalette.secondaryLabel))
             Text(primary)
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(isDestructive ? Color(nsColor: BrandPalette.destructive) : Color(nsColor: BrandPalette.label))
                 .lineLimit(1)
             if let secondary, !secondary.isEmpty {
                 Text(secondary)
-                    .font(.system(size: 11).monospacedDigit())
+                    .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(Color(nsColor: BrandPalette.secondaryLabel))
                     .lineLimit(1)
             }
@@ -115,14 +115,14 @@ struct AccountHistoryView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Color(nsColor: BrandPalette.tertiaryLabel))
                 Text("\(RemainingPercentText.format(hovered.remainingPercent)) left")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(hovered.remainingPercent <= 0
                         ? Color(nsColor: BrandPalette.destructive)
                         : Color(nsColor: BrandPalette.label))
                 Text("·")
                     .font(.system(size: 11))
                     .foregroundStyle(Color(nsColor: BrandPalette.tertiaryLabel))
-                Text(hovered.isProjected ? "Projected" : "History")
+                Text(hovered.isProjected ? "Expected" : "Measured")
                     .font(.system(size: 11))
                     .foregroundStyle(Color(nsColor: BrandPalette.secondaryLabel))
             } else {
@@ -136,11 +136,11 @@ struct AccountHistoryView: View {
     }
 
     private func chart(display: AccountHistoryModel.DisplayState) -> some View {
-        let areaTopOpacity = colorScheme == .dark ? 0.10 : 0.06
+        let areaTopOpacity = colorScheme == .dark ? 0.30 : 0.18
         let areaGradient = LinearGradient(
             colors: [
-                Color(nsColor: BrandPalette.label).opacity(areaTopOpacity),
-                Color(nsColor: BrandPalette.label).opacity(0)
+                Color(nsColor: BrandPalette.lavender).opacity(areaTopOpacity),
+                Color(nsColor: BrandPalette.lavender).opacity(0)
             ],
             startPoint: .top,
             endPoint: .bottom)
@@ -163,8 +163,8 @@ struct AccountHistoryView: View {
                         x: .value("Time", point.date),
                         y: .value("Remaining", point.remainingPercent),
                         series: .value("Line", "History \(segment.id)"))
-                    .foregroundStyle(Color(nsColor: BrandPalette.label))
-                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+                    .foregroundStyle(Color(nsColor: BrandPalette.lavender))
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                 }
             }
 
@@ -174,8 +174,8 @@ struct AccountHistoryView: View {
                         x: .value("Time", point.date),
                         y: .value("Remaining", point.remainingPercent),
                         series: .value("Line", "Projection"))
-                    .foregroundStyle(Color(nsColor: BrandPalette.label))
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    .foregroundStyle(Color(nsColor: BrandPalette.lavender))
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [2, 5]))
                 }
 
                 RuleMark(x: .value("Now", display.now))
@@ -190,20 +190,20 @@ struct AccountHistoryView: View {
 
             if let nowPoint = display.nowPoint {
                 PointMark(x: .value("Time", nowPoint.date), y: .value("Remaining", nowPoint.remainingPercent))
-                    .foregroundStyle(Color(nsColor: BrandPalette.label))
-                    .symbolSize(30)
+                    .foregroundStyle(Color(nsColor: BrandPalette.lavender))
+                    .symbolSize(50)
             }
 
             if let zeroPoint = display.reachesZeroPoint {
                 PointMark(x: .value("Time", zeroPoint.date), y: .value("Remaining", zeroPoint.remainingPercent))
-                    .foregroundStyle(Color(nsColor: BrandPalette.destructive))
-                    .symbolSize(36)
+                    .foregroundStyle(Color(nsColor: BrandPalette.coral))
+                    .symbolSize(50)
             }
 
             ForEach(display.exhaustionPoints) { hit in
                 PointMark(x: .value("Time", hit.date), y: .value("Remaining", hit.remainingPercent))
-                    .foregroundStyle(Color(nsColor: BrandPalette.destructive))
-                    .symbolSize(34)
+                    .foregroundStyle(Color(nsColor: BrandPalette.coral))
+                    .symbolSize(50)
             }
 
             if let hovered = hoveredPoint {
@@ -212,8 +212,8 @@ struct AccountHistoryView: View {
                     .lineStyle(StrokeStyle(lineWidth: 1))
                 PointMark(x: .value("Hover", hovered.date), y: .value("Remaining", hovered.remainingPercent))
                     .foregroundStyle(hovered.remainingPercent <= 0
-                        ? Color(nsColor: BrandPalette.destructive)
-                        : Color(nsColor: BrandPalette.markBlue))
+                        ? Color(nsColor: BrandPalette.coral)
+                        : Color(nsColor: BrandPalette.sky))
                     .symbolSize(40)
             }
         }
@@ -301,10 +301,10 @@ struct AccountHistoryView: View {
 
     private func defaultStripText(display: AccountHistoryModel.DisplayState) -> String {
         let title = display.selectedWindow?.title ?? "Usage"
-        let rangePart = "Past \(display.range.title)"
+        let rangePart = "Past \(display.range.title.lowercased())"
         return display.showsProjection
-            ? "\(title) · \(rangePart) and projection · Hover to inspect"
-            : "\(title) · \(rangePart) · Hover to inspect"
+            ? "\(title), \(rangePart.lowercased()) and what comes next. Point at the chart for details."
+            : "\(title), \(rangePart.lowercased()). Point at the chart for details."
     }
 
     private func formatHoverDate(_ date: Date, now: Date) -> String {

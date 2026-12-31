@@ -4,11 +4,11 @@ import UsageCore
 
 @MainActor
 final class GeneralSettingsViewController: NSViewController {
-    private static let labelColumnWidth: CGFloat = 128
+    private static let labelColumnWidth: CGFloat = 132
     private let model: ApplicationModel
     private let demoBanner = InterfaceControls.label(
-        "Demo mode: startup, menu bar, and notification settings are read-only.")
-    private let loginButton = NSButton(checkboxWithTitle: "Launch at login", target: nil, action: nil)
+        "These settings cannot be changed while you look at the demo.")
+    private let loginButton = NSButton(checkboxWithTitle: "Open Little Limits when I log in", target: nil, action: nil)
     private let loginStatus = InterfaceControls.label("")
     private let loginSettingsButton = NSButton(title: "Open Login Items…", target: nil, action: nil)
     private let loginStatusRow = NSStackView()
@@ -17,24 +17,24 @@ final class GeneralSettingsViewController: NSViewController {
     private let menuBarAccountsStack = InterfaceControls.stack([], spacing: 6)
     private let menuBarEmptyNote = InterfaceControls.label(
         "Add an account to choose which accounts appear in the menu bar.")
-    private let menuBarColorsButton = NSButton(checkboxWithTitle: "Color low numbers", target: nil, action: nil)
+    private let menuBarColorsButton = NSButton(checkboxWithTitle: "Color the numbers when room is getting low", target: nil, action: nil)
     private var menuBarAccountIDsByButton: [ObjectIdentifier: UUID] = [:]
     private var menuBarAccountButtons: [(id: UUID, button: NSButton)] = []
     private var renderedMenuBarAccounts: [(id: UUID, title: String)] = []
     private var selectedAccountsModeWhenEmpty = false
     private let storesIconChoice: Bool
     private let morningDigest: MorningDigest
-    private let digestButton = NSButton(checkboxWithTitle: "Send a morning digest at", target: nil, action: nil)
+    private let digestButton = NSButton(checkboxWithTitle: "Send me a morning digest at", target: nil, action: nil)
     private let digestTime = NSDatePicker()
-    private let weekdaysButton = NSButton(checkboxWithTitle: "On weekdays only", target: nil, action: nil)
+    private let weekdaysButton = NSButton(checkboxWithTitle: "Only on weekdays", target: nil, action: nil)
     private let digestStatus = InterfaceControls.label("")
     private let digestSettingsButton = NSButton(title: "Open Notifications Settings…", target: nil, action: nil)
     private let digestStatusRow = NSStackView()
     private let quotaAlerts: QuotaAlerts
-    private let nudgeButton = NSButton(checkboxWithTitle: "Nudge when at least", target: nil, action: nil)
+    private let nudgeButton = NSButton(checkboxWithTitle: "Remind me when at least", target: nil, action: nil)
     private let nudgeThreshold = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let runDryButton = NSButton(checkboxWithTitle: "Warn when an account will run out and another has room", target: nil, action: nil)
-    private let googleButton = NSButton(checkboxWithTitle: "Allow Google accounts and Antigravity model history", target: nil, action: nil)
+    private let runDryButton = NSButton(checkboxWithTitle: "Warn me when an account will run out and another has room", target: nil, action: nil)
+    private let googleButton = NSButton(checkboxWithTitle: "Include Antigravity (Google)", target: nil, action: nil)
     private let addBurnButton = NSButton(title: "Add Task", target: nil, action: nil)
     private let burnRows = InterfaceControls.stack([], spacing: 6)
     private let burnSetup = InterfaceControls.stack([], spacing: 8)
@@ -60,28 +60,22 @@ final class GeneralSettingsViewController: NSViewController {
         demoBanner.isHidden = !model.isDemo
 
         let generalForm = settingsForm([
-            ("Startup:", startupSetup(), .fill),
-            ("App icon:", configureIconButton(), .leading),
-            ("Menu bar:", menuBarSetup(), .fill)
+            ("Opening", startupSetup(), .fill),
+            ("App icon", configureIconButton(), .leading),
+            ("Menu bar shows", menuBarSetup(), .fill)
         ])
         let notificationsForm = settingsForm([
-            ("Morning digest:", digestSetup(), .fill),
-            ("Alerts:", alertSetup(), .fill),
-            ("Backlog:", backlogSetup(), .fill)
-        ])
-        let experimentalForm = settingsForm([
-            ("Google:", googleSetup(), .fill)
+            ("Morning digest", digestSetup(), .fill),
+            ("Reminders", alertSetup(), .fill),
+            ("Task list", backlogSetup(), .fill)
         ])
 
         let sections: [NSView] = [
             demoBanner,
             sectionView(title: "General", content: generalForm),
-            InterfaceControls.separator(),
-            sectionView(title: "Notifications & Backlog", content: notificationsForm),
-            InterfaceControls.separator(),
-            sectionView(title: "AI Assistants", content: assistantSetup()),
-            InterfaceControls.separator(),
-            sectionView(title: "Experimental", content: experimentalForm)
+            sectionView(title: "Notifications", content: notificationsForm),
+            sectionView(title: "Antigravity (Google)", content: googleSetup()),
+            sectionView(title: "Let Your AI Assistant Check Your Limits", content: assistantSetup())
         ]
 
         let content = InterfaceControls.stack(sections, spacing: 20)
@@ -120,18 +114,19 @@ final class GeneralSettingsViewController: NSViewController {
         refresh()
     }
 
-    private func sectionView(title: String, content: NSView) -> NSStackView {
-        let heading = warm(InterfaceControls.label(title, size: 15, weight: .semibold))
-        let section = InterfaceControls.stack([heading, content], spacing: 14)
+    private func sectionView(title: String, content: NSView) -> NSView {
+        let heading = warm(InterfaceControls.label(title))
+        heading.font = BrandTypography.sectionTitle
+        let section = InterfaceControls.stack([heading, content], spacing: 16)
         heading.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
         content.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
-        return section
+        return CardSurfaceView(content: section)
     }
 
     private func startupSetup() -> NSView {
         loginButton.target = self
         loginButton.action = #selector(toggleLogin(_:))
-        loginButton.setAccessibilityLabel("Launch Little Limits at login")
+        loginButton.setAccessibilityLabel("Open Little Limits when I log in")
         loginStatus.textColor = BrandPalette.secondaryLabel
         loginStatus.setContentHuggingPriority(.defaultLow, for: .horizontal)
         loginSettingsButton.target = self
@@ -154,20 +149,20 @@ final class GeneralSettingsViewController: NSViewController {
 
     private func menuBarSetup() -> NSView {
         menuBarModeButton.addItems(withTitles: [
-            "Lowest per provider",
-            "Use first per provider",
-            "Selected accounts"
+            "Tightest limit for each service",
+            "Account to use first",
+            "Accounts I choose"
         ])
         menuBarModeButton.target = self
         menuBarModeButton.action = #selector(changeMenuBarMode(_:))
-        menuBarModeButton.setAccessibilityLabel("Menu bar display mode")
+        menuBarModeButton.setAccessibilityLabel("What the menu bar shows")
 
         menuBarAccountsStack.edgeInsets = NSEdgeInsets(top: 2, left: 2, bottom: 2, right: 0)
         menuBarEmptyNote.textColor = BrandPalette.secondaryLabel
 
         menuBarColorsButton.target = self
         menuBarColorsButton.action = #selector(toggleMenuBarColors(_:))
-        menuBarColorsButton.setAccessibilityLabel("Color low numbers in menu bar")
+        menuBarColorsButton.setAccessibilityLabel("Color the numbers in the menu bar when room is getting low")
 
         let setup = InterfaceControls.stack([
             menuBarModeButton,
@@ -308,13 +303,13 @@ final class GeneralSettingsViewController: NSViewController {
         for threshold in QuotaAlerts.thresholds { nudgeThreshold.addItem(withTitle: "\(threshold)%") }
         nudgeButton.target = self
         nudgeButton.action = #selector(changeAlerts(_:))
-        nudgeButton.setAccessibilityLabel("Nudge when part of a week would reset unused")
+        nudgeButton.setAccessibilityLabel("Remind me when part of a week would go to waste")
         nudgeThreshold.target = self
         nudgeThreshold.action = #selector(changeAlerts(_:))
-        nudgeThreshold.setAccessibilityLabel("Nudge when at least this much of a week would reset unused")
+        nudgeThreshold.setAccessibilityLabel("Share of the week that would go to waste")
         runDryButton.target = self
         runDryButton.action = #selector(changeAlerts(_:))
-        let nudgeSuffix = warm(InterfaceControls.label("of a week would reset unused", size: 13))
+        let nudgeSuffix = warm(InterfaceControls.label("of a week would go to waste", size: 13))
         if model.isDemo { nudgeSuffix.textColor = .disabledControlTextColor }
         let first = NSStackView(views: [nudgeButton, nudgeThreshold, nudgeSuffix])
         first.orientation = .horizontal
@@ -324,7 +319,7 @@ final class GeneralSettingsViewController: NSViewController {
             Calendar.current.date(bySettingHour: value, minute: 0, second: 0, of: Date())?.formatted(date: .omitted, time: .shortened) ?? "\(value):00"
         }
         let note = warm(InterfaceControls.label(
-            "No nudges from \(hour(QuotaAlerts.quietStartHour)) to \(hour(QuotaAlerts.quietEndHour))."), secondary: true)
+            "No reminders from \(hour(QuotaAlerts.quietStartHour)) to \(hour(QuotaAlerts.quietEndHour))."), secondary: true)
         let setup = InterfaceControls.stack([first, runDryButton, note], spacing: 6)
         note.widthAnchor.constraint(equalTo: setup.widthAnchor).isActive = true
         return setup
@@ -355,7 +350,7 @@ final class GeneralSettingsViewController: NSViewController {
     private func backlogSetup() -> NSView {
         addBurnButton.target = self
         addBurnButton.action = #selector(addBurnItem(_:))
-        let note = warm(InterfaceControls.label("A nudge offers the top task to copy."), secondary: true)
+        let note = warm(InterfaceControls.label("Jot down things to do with spare room. A reminder offers you the first one."), secondary: true)
         burnSetup.addArrangedSubview(addBurnButton)
         burnSetup.addArrangedSubview(note)
         note.widthAnchor.constraint(equalTo: burnSetup.widthAnchor).isActive = true
@@ -390,14 +385,14 @@ final class GeneralSettingsViewController: NSViewController {
             field.action = #selector(changeBurnList(_:))
             (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
             field.isEnabled = !isDemo
-            field.setAccessibilityLabel("Backlog task \(index + 1)")
+            field.setAccessibilityLabel("Task \(index + 1)")
             let provider = NSPopUpButton(frame: .zero, pullsDown: false)
             provider.addItems(withTitles: [anyTitle] + choices.map(InterfaceFormatting.provider))
             provider.selectItem(at: item.provider.flatMap { choices.firstIndex(of: $0).map { $0 + 1 } } ?? 0)
             provider.target = self
             provider.action = #selector(changeBurnList(_:))
             provider.isEnabled = !isDemo
-            provider.setAccessibilityLabel("Provider for backlog task \(index + 1)")
+            provider.setAccessibilityLabel("Provider for task \(index + 1)")
             let moveUp = makeReorderButton(symbolName: "chevron.up", accessibilityLabel: "Move task up",
                                            tag: index, action: #selector(moveBurnItemUp(_:)),
                                            isEnabled: !isDemo && index > 0)
@@ -407,7 +402,7 @@ final class GeneralSettingsViewController: NSViewController {
             let remove = NSButton(title: "Remove", target: self, action: #selector(removeBurnItem(_:)))
             remove.tag = index
             remove.isEnabled = !isDemo
-            remove.setAccessibilityLabel("Remove backlog task \(index + 1)")
+            remove.setAccessibilityLabel("Remove task \(index + 1)")
             let row = NSStackView(views: [field, provider, moveUp, moveDown, remove])
             row.orientation = .horizontal
             row.alignment = .centerY
@@ -547,9 +542,9 @@ final class GeneralSettingsViewController: NSViewController {
             return [title, row.content]
         })
         form.columnSpacing = 12
-        form.rowSpacing = 16
+        form.rowSpacing = 20
         form.column(at: 0).width = Self.labelColumnWidth
-        form.column(at: 0).xPlacement = .trailing
+        form.column(at: 0).xPlacement = .leading
         form.column(at: 1).xPlacement = .fill
         form.rowAlignment = .firstBaseline
         for row in rows where row.alignment != .fill {
@@ -561,9 +556,9 @@ final class GeneralSettingsViewController: NSViewController {
     private func googleSetup() -> NSView {
         googleButton.target = self
         googleButton.action = #selector(toggleGoogleSupport(_:))
-        googleButton.setAccessibilityLabel("Allow Google accounts and Antigravity model history")
+        googleButton.setAccessibilityLabel("Include Antigravity (Google)")
         let note = warm(InterfaceControls.label(
-            "Adds Google to Add Account and reads local Antigravity transcripts on the Models page. Off by default until the next release."),
+            "Shows Antigravity next to Claude and Codex, and on the Models page. Everything is read from this Mac."),
             secondary: true)
         let setup = InterfaceControls.stack([googleButton, note], spacing: 6)
         note.widthAnchor.constraint(equalTo: setup.widthAnchor).isActive = true
@@ -587,12 +582,12 @@ final class GeneralSettingsViewController: NSViewController {
         let rows = [
             copyableCommand(title: "Claude Code", text: "claude mcp add --scope user little-limits -- \(quoted) mcp",
                             buttonTitle: "Copy Command", accessibilityName: "Claude Code install command"),
-            copyableCommand(title: "Codex CLI", text: "codex mcp add little-limits -- \(quoted) mcp",
-                            buttonTitle: "Copy Command", accessibilityName: "Codex CLI install command"),
-            copyableCommand(title: "Antigravity CLI", text: "agy mcp add little-limits -- \(quoted) mcp",
-                            buttonTitle: "Copy Command", accessibilityName: "Antigravity CLI install command"),
+            copyableCommand(title: "Codex", text: "codex mcp add little-limits -- \(quoted) mcp",
+                            buttonTitle: "Copy Command", accessibilityName: "Codex install command"),
+            copyableCommand(title: "Antigravity", text: "agy mcp add little-limits -- \(quoted) mcp",
+                            buttonTitle: "Copy Command", accessibilityName: "Antigravity install command"),
             copyableCommand(title: "Claude Desktop", text: Self.claudeDesktopConfiguration(helper: helper),
-                            buttonTitle: "Copy JSON", accessibilityName: "Claude Desktop configuration",
+                            buttonTitle: "Copy Settings", accessibilityName: "Claude Desktop configuration",
                             help: "Paste into claude_desktop_config.json"),
             copyableCommand(title: "Terminal", text: "\(quoted) status",
                             buttonTitle: "Copy Command", accessibilityName: "Terminal status command")
@@ -604,7 +599,10 @@ final class GeneralSettingsViewController: NSViewController {
         grid.column(at: 0).xPlacement = .leading
         grid.column(at: 1).xPlacement = .fill
         grid.column(at: 2).xPlacement = .trailing
-        return grid
+        let note = warm(InterfaceControls.label("Copy the line for the assistant you use, paste it in Terminal, and press Return. For Claude Desktop, paste the settings into claude_desktop_config.json."), secondary: true)
+        let setup = InterfaceControls.stack([grid, note], spacing: 14)
+        for view in [grid, note] { view.widthAnchor.constraint(equalTo: setup.widthAnchor).isActive = true }
+        return setup
     }
 
     private func copyableCommand(title: String, text: String, buttonTitle: String, accessibilityName: String,
@@ -709,7 +707,7 @@ final class GeneralSettingsViewController: NSViewController {
         loginButton.state = state == .enabled || state == .requiresApproval ? .on : .off
         switch state {
         case .requiresApproval:
-            loginStatus.stringValue = "Approval required in Login Items."
+            loginStatus.stringValue = "macOS needs your approval in Login Items."
             loginSettingsButton.isHidden = false
             loginSettingsButton.isEnabled = true
         case .enabled, .notFound, .notRegistered:
@@ -717,7 +715,7 @@ final class GeneralSettingsViewController: NSViewController {
             loginSettingsButton.isHidden = true
             loginSettingsButton.isEnabled = false
         @unknown default:
-            loginStatus.stringValue = "Login item status is unavailable."
+            loginStatus.stringValue = "macOS did not say if this is on."
             loginSettingsButton.isHidden = true
             loginSettingsButton.isEnabled = false
         }
@@ -742,7 +740,7 @@ final class GeneralSettingsViewController: NSViewController {
             else { try SMAppService.mainApp.unregister() }
         } catch {
             let alert = NSAlert()
-            alert.messageText = "Could Not Change Launch at Login"
+            alert.messageText = "Could Not Change This Setting"
             alert.informativeText = error.localizedDescription
             if let window = view.window { alert.beginSheetModal(for: window) }
         }

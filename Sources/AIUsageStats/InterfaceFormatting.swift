@@ -31,12 +31,12 @@ enum InterfaceFormatting {
     static func accountSourceLabel(_ source: AccountSource) -> String {
         switch source {
         case .claudeOAuth: "Claude sign-in"
-        case .claudeCLI: "Claude Code capture"
-        case .codexCLI: "Codex CLI"
-        case .codexDefaultLogin: "Codex Mac login"
-        case .antigravityCLI: "Antigravity CLI"
-        case .manual: "Manual"
-        case .demo: "Demo"
+        case .claudeCLI: "Claude Code"
+        case .codexCLI: "Codex"
+        case .codexDefaultLogin: "Codex sign-in on this Mac"
+        case .antigravityCLI: "Antigravity"
+        case .manual: "Entered by hand"
+        case .demo: "Example"
         }
     }
 
@@ -53,8 +53,8 @@ enum InterfaceFormatting {
     }
 
     static func remaining(_ window: UsageWindow) -> String {
-        if window.isActive == false { return "Inactive" }
-        guard let used = window.utilizationPercent, used.isFinite else { return "Unavailable" }
+        if window.isActive == false { return "Not in use" }
+        guard let used = window.utilizationPercent, used.isFinite else { return "No reading right now" }
         return "\(RemainingPercentText.format(max(0, 100 - used))) left"
     }
 
@@ -66,7 +66,7 @@ enum InterfaceFormatting {
 
     static func lastKnownRemaining(_ window: UsageWindow) -> String {
         let value = remaining(window)
-        return value == "Unavailable" || value == "Inactive" ? value : "Last known \(value)"
+        return value == "No reading right now" || value == "Not in use" ? value : "Last known \(value)"
     }
 
     static func isOutdated(_ snapshot: AccountSnapshot, now: Date) -> Bool {
@@ -82,7 +82,7 @@ enum InterfaceFormatting {
     static func reading(_ window: UsageWindow, snapshot: AccountSnapshot, now: Date) -> (value: String, timing: String) {
         let value = isOutdated(snapshot, now: now) ? lastKnownRemaining(window) : remainingWithStatus(window, now: now)
         let timing = snapshot.state == .authenticationRequired ? ""
-            : window.isActive == false ? "Not current"
+            : window.isActive == false ? ""
             : window.hasNoPendingReset && snapshot.isCurrent(at: now) ? HomeInterfaceFormatting.noPendingResetText
             : compactReset(window.resetsAt, now: now)
         return (value, timing)
@@ -90,7 +90,7 @@ enum InterfaceFormatting {
 
     static func reset(_ window: UsageWindow, snapshot: AccountSnapshot?, now: Date = Date()) -> String {
         if window.isActive == false {
-            return window.resetsAt.map { "Provider reported reset: \(exactDate($0))" } ?? "Reset time unknown"
+            return window.resetsAt.map { "Resets \(exactDate($0))" } ?? "Reset time unknown"
         }
         if window.hasNoPendingReset, snapshot?.isCurrent(at: now) == true { return HomeInterfaceFormatting.noPendingResetText }
         return reset(window.resetsAt, now: now)
@@ -99,7 +99,7 @@ enum InterfaceFormatting {
     static func reset(_ date: Date?, now: Date = Date()) -> String {
         guard let date else { return "Reset time unknown" }
         let duration = UsageFormatting.countdown(to: date, now: now)
-        let countdown = date <= now ? "Reset due" : "Resets in \(duration)"
+        let countdown = date <= now ? "Reset time passed" : "Resets in \(duration)"
         return "\(countdown) · \(exactDate(date))"
     }
 
@@ -109,7 +109,7 @@ enum InterfaceFormatting {
 
     static func compactReset(_ date: Date?, now: Date = Date()) -> String {
         guard let date else { return "Reset time unknown" }
-        guard date > now else { return "Reset due" }
+        guard date > now else { return "Reset time passed" }
         return "Resets in \(UsageFormatting.countdown(to: date, now: now))"
     }
 
@@ -139,7 +139,7 @@ enum InterfaceFormatting {
         if balance.isUnlimited { return "Unlimited" }
         guard let amount = balance.amount else {
             if balance.status == "available" { return "Unknown" }
-            return balance.status ?? "Unavailable"
+            return balance.status ?? "No reading"
         }
         return formatAmount(amount, unit: balance.unit, currencyCode: balance.currencyCode)
     }
@@ -149,7 +149,7 @@ enum InterfaceFormatting {
         case .usd:
             return NSDecimalNumber(decimal: amount).doubleValue.formatted(.currency(code: "USD"))
         case .currency:
-            guard let code = currencyCode else { return "\(NSDecimalNumber(decimal: amount).stringValue) (currency unavailable)" }
+            guard let code = currencyCode else { return "\(NSDecimalNumber(decimal: amount).stringValue) (currency unknown)" }
             return NSDecimalNumber(decimal: amount).doubleValue.formatted(.currency(code: code))
         case .credits:
             return "\(amount.formatted(.number.precision(LimitsDigestText.creditPrecision(amount)))) credits"
@@ -160,14 +160,14 @@ enum InterfaceFormatting {
 
     static func creditDetail(_ balance: CreditBalance, now: Date = Date()) -> String {
         var lines = ["\(balance.title): \(credit(balance))"]
-        if balance.source == .manual { lines.append("Manual balance.") }
+        if balance.source == .manual { lines.append("Entered by hand.") }
         if let original = balance.originalAmount {
             lines.append("Original grant: \(formatAmount(original, unit: balance.unit, currencyCode: balance.currencyCode)).")
         }
-        if let date = balance.asOf { lines.append("Observed \(exactDate(date)).") }
+        if let date = balance.asOf { lines.append("Read \(exactDate(date)).") }
         else { lines.append("Observation time unknown.") }
         if let date = balance.expiresAt { lines.append("\(creditExpiry(balance, date: date, now: now)) · \(exactDate(date)).") }
-        else { lines.append(balance.doesNotExpire ? "Does not expire." : "Expiration date unavailable.") }
+        else { lines.append(balance.doesNotExpire ? "Does not expire." : "Expiry date unknown.") }
         if let status = balance.status { lines.append("Status: \(status)") }
         if let detail = balance.detail { lines.append(detail) }
         return lines.joined(separator: "\n")
@@ -175,13 +175,13 @@ enum InterfaceFormatting {
 
     static func compactCreditTiming(_ balance: CreditBalance, now: Date = Date()) -> String {
         var parts: [String] = []
-        if balance.source == .manual { parts.append("Manual") }
+        if balance.source == .manual { parts.append("Entered by hand") }
         if let date = balance.expiresAt { parts.append(creditExpiry(balance, date: date, now: now)) }
-        else if balance.doesNotExpire { parts.append("No expiry") }
+        else if balance.doesNotExpire { parts.append("Never expires") }
         else if balance.amount != nil { parts.append("Expiry unknown") }
         if balance.source != .manual,
            balance.status == "Stale" || balance.asOf.map({ !AccountSnapshot.isObservationCurrent($0, now: now) }) == true {
-            parts.append("Stale")
+            parts.append("Out of date")
         }
         return parts.joined(separator: " · ")
     }
@@ -209,7 +209,7 @@ enum InterfaceFormatting {
         var lines = ["Earned resets: \(value)"]
         for grant in grants.sorted(by: { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }) {
             lines.append(grant.expiresAt.map { "\(compactExpiry($0, now: now)) · \(exactDate($0))" }
-                ?? (grant.doesNotExpire ? "Does not expire" : "Expiration date unavailable"))
+                ?? (grant.doesNotExpire ? "Does not expire" : "Expiry date unknown"))
         }
         return EarnedResetsSummary(value: value, timing: timing, detail: lines.joined(separator: "\n"))
     }
@@ -235,6 +235,18 @@ enum InterfaceFormatting {
         return identifier
     }
 
+    static func providerChoiceTitle(_ provider: Provider) -> String {
+        provider == .google ? "Antigravity (Google)" : self.provider(provider)
+    }
+
+    static func providerChoiceDescription(_ provider: Provider) -> String {
+        switch provider {
+        case .claude: "Sign in once in your browser. That is all."
+        case .codex: "Use the sign-in already on this Mac, or add another."
+        case .google: "Uses the Antigravity sign-in on this Mac."
+        }
+    }
+
     static func provider(_ provider: Provider) -> String {
         switch provider {
         case .claude: "Claude"
@@ -248,7 +260,7 @@ enum InterfaceFormatting {
 enum InterfaceControls {
     static func label(_ text: String, size: CGFloat = 12, weight: NSFont.Weight = .regular) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: text)
-        label.font = .systemFont(ofSize: size, weight: weight)
+        label.font = BrandTypography.text(size: size, weight: weight)
         label.textColor = BrandPalette.label
         label.setContentCompressionResistancePriority(.required, for: .vertical)
         return label

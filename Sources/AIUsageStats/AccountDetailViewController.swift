@@ -46,8 +46,9 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
     private let identitySubline = InterfaceControls.label("", size: 12)
     private let menuBarCheckbox = NSButton(checkboxWithTitle: "Show in Menu Bar", target: nil, action: nil)
     private let attentionStack = NSStackView()
+    private lazy var attentionCard = CardSurfaceView(content: attentionStack, padding: 16)
     private let usageLastReadLabel = InterfaceControls.label("", size: 12)
-    private let usageReadings = AccountReadingView()
+    private let usageReadings = AccountCapacityView()
     private let usageContextRow = NSStackView()
     private let usageContextIcon = NSImageView()
     private let usageContextLabel = InterfaceControls.label("", size: 12)
@@ -58,25 +59,30 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         return hosting
     }()
     private let creditReadings = AccountReadingView()
-    private let consoleButton = NSButton(title: "Connect API Credits…", target: nil, action: nil)
-    private let disconnectConsoleButton = NSButton(title: "Disconnect API Credits", target: nil, action: nil)
+    private let earnedResetValue = InterfaceControls.label("")
+    private let earnedResetTiming = InterfaceControls.label("", size: 13)
+    private lazy var earnedResetCard = makeEarnedResetCard()
+    private let connectionDisclosure = NSButton(title: "", target: nil, action: nil)
+    private let connectionToggleTitleButton = NSButton(title: "Connection Details", target: nil, action: nil)
+    private let consoleButton = NSButton(title: "Show API Credits…", target: nil, action: nil)
+    private let disconnectConsoleButton = NSButton(title: "Stop Showing API Credits", target: nil, action: nil)
     private let connectionGridContainer = NSView()
     private var connectionGrid: NSGridView?
     private let deleteAccountButton = NSButton(title: "Delete Account…", target: nil, action: nil)
     private let manualDisclosure = NSButton(title: "", target: nil, action: nil)
-    private let manualToggleTitleButton = NSButton(title: "Manual balance", target: nil, action: nil)
+    private let manualToggleTitleButton = NSButton(title: "Enter a balance yourself", target: nil, action: nil)
     private let manualEditor = NSStackView()
-    private let manualHelp = InterfaceControls.label("Copy the amount from billing. It does not update by itself.")
+    private let manualHelp = InterfaceControls.label("")
     private let manualFeedbackLabel = InterfaceControls.label("", size: 12)
     private let accountEditor = NSStackView()
     private let emptyState = InterfaceControls.label("", size: 13)
     private let accountLoadError = NSStackView()
     private let accountLoadMessage = InterfaceControls.label("", size: 13)
-    private let retryAccountLoadButton = NSButton(title: "Retry Loading Accounts", target: nil, action: nil)
+    private let retryAccountLoadButton = NSButton(title: "Try Again", target: nil, action: nil)
     private let manualCategory = NSPopUpButton(frame: .zero, pullsDown: false)
     private let balanceField = NSTextField(string: "")
     private let balanceDate = NSDatePicker()
-    private let expiryKnown = NSButton(checkboxWithTitle: "Set expiration", target: nil, action: nil)
+    private let expiryKnown = NSButton(checkboxWithTitle: "This balance expires", target: nil, action: nil)
     private let expiryDate = NSDatePicker()
     private let saveBalanceButton = NSButton(title: "Save Balance", target: nil, action: nil)
     private let clearBalanceButton = NSButton(title: "Clear Balance", target: nil, action: nil)
@@ -130,22 +136,19 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         case Self.refreshAccountItem:
             item = makeSymbolItem(
                 identifier,
-                title: "Refresh Account",
-                symbol: "arrow.clockwise",
+                title: "Refresh",
                 action: #selector(refreshSelectedAccount(_:)))
             refreshAccountToolbarItem = item
         case Self.reconnectItem:
             item = makeSymbolItem(
                 identifier,
                 title: "Reconnect…",
-                symbol: "arrow.triangle.2.circlepath",
                 action: #selector(reconnect(_:)))
             reconnectToolbarItem = item
         case Self.billingItem:
             item = makeSymbolItem(
                 identifier,
                 title: "Billing",
-                symbol: "creditcard",
                 action: #selector(openBilling(_:)))
             billingToolbarItem = item
         default: return nil
@@ -158,12 +161,12 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         let profile = profile
         let canSave = !model.isDemo && profile != nil && !model.isRefreshing && !model.isChangingAccounts
         refreshAccountToolbarItem?.isEnabled = canRefreshAccount
-        refreshAccountToolbarItem?.toolTip = model.isRefreshing ? "Refreshing…" : "Read this account's usage again (⇧⌘R)"
+        refreshAccountToolbarItem?.toolTip = model.isRefreshing ? "Refreshing…" : "Check this account again (⇧⌘R)"
         reconnectToolbarItem?.isEnabled = canSave && profile?.source != .codexDefaultLogin
         reconnectToolbarItem?.toolTip = switch profile?.source {
-        case .codexDefaultLogin: "This account reads the Codex CLI login on this Mac"
+        case .codexDefaultLogin: "This account uses the Codex sign-in already on this Mac"
         case .codexCLI: "Sign in to this Codex account again in Terminal"
-        case .antigravityCLI: "Update the Antigravity CLI status-line connection for this account"
+        case .antigravityCLI: "Set up the Antigravity connection for this account again"
         default: "Sign in to this Claude subscription again in your browser"
         }
         billingToolbarItem?.isEnabled = profile != nil
@@ -173,12 +176,11 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             : "Open Claude Platform billing in your browser"
     }
 
-    private func makeSymbolItem(_ identifier: NSToolbarItem.Identifier, title: String, symbol: String,
-                                action: Selector) -> NSToolbarItem {
+    private func makeSymbolItem(_ identifier: NSToolbarItem.Identifier, title: String, action: Selector) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: identifier)
         item.label = title
         item.paletteLabel = title
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        item.title = title
         item.isBordered = true
         item.autovalidates = false
         item.target = self
@@ -200,11 +202,11 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         headerIcon.setAccessibilityElement(false)
         headerIcon.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            headerIcon.widthAnchor.constraint(equalToConstant: 28),
-            headerIcon.heightAnchor.constraint(equalToConstant: 28)
+            headerIcon.widthAnchor.constraint(equalToConstant: 36),
+            headerIcon.heightAnchor.constraint(equalToConstant: 36)
         ])
 
-        nameField.font = .systemFont(ofSize: 17, weight: .semibold)
+        nameField.font = BrandTypography.rounded(size: 24, weight: .bold)
         nameField.textColor = BrandPalette.label
         nameField.isBordered = false
         nameField.drawsBackground = false
@@ -239,7 +241,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
         menuBarCheckbox.target = self
         menuBarCheckbox.action = #selector(toggleMenuBar(_:))
-        menuBarCheckbox.toolTip = "Show this account's remaining quota in the menu bar."
+        menuBarCheckbox.toolTip = "Show how much this account has left in the menu bar."
         menuBarCheckbox.setContentHuggingPriority(.required, for: .horizontal)
         menuBarCheckbox.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -252,9 +254,9 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
         attentionStack.orientation = .vertical
         attentionStack.alignment = .leading
-        attentionStack.spacing = 8
+        attentionStack.spacing = 12
         attentionStack.detachesHiddenViews = true
-        attentionStack.isHidden = true
+        attentionCard.isHidden = true
 
         usageLastReadLabel.textColor = BrandPalette.secondaryLabel
         usageLastReadLabel.alignment = .right
@@ -262,7 +264,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
         let usageSpacer = NSView()
         usageSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let usageHeading = NSStackView(views: [Self.heading("Usage"), usageSpacer, usageLastReadLabel])
+        let usageHeading = NSStackView(views: [Self.heading("Room Left"), usageSpacer, usageLastReadLabel])
         usageHeading.orientation = .horizontal
         usageHeading.alignment = .firstBaseline
         usageHeading.spacing = 8
@@ -281,18 +283,18 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
         consoleButton.target = self
         consoleButton.action = #selector(connectConsole(_:))
-        consoleButton.toolTip = "Sign in separately to Claude Platform to read API Credits."
+        consoleButton.toolTip = "Sign in to Claude Platform to show the API credits you have bought. This is separate from your Claude plan."
         consoleButton.setContentHuggingPriority(.required, for: .horizontal)
         disconnectConsoleButton.target = self
         disconnectConsoleButton.action = #selector(disconnectConsole(_:))
-        disconnectConsoleButton.toolTip = "Stop automatic API Credits readings while keeping the separate Claude Platform sign-in."
+        disconnectConsoleButton.toolTip = "Stop showing API credits. Your Claude Platform sign-in stays saved."
 
         manualCategory.target = self
         manualCategory.action = #selector(selectCredit(_:))
         manualCategory.setAccessibilityLabel("Credit balance category")
         balanceField.placeholderString = "0.00"
         balanceField.delegate = self
-        balanceField.setAccessibilityLabel("Manual credit balance")
+        balanceField.setAccessibilityLabel("Credit balance")
         balanceField.widthAnchor.constraint(equalToConstant: 130).isActive = true
         balanceDate.datePickerStyle = .textFieldAndStepper
         balanceDate.datePickerElements = [.yearMonthDay, .hourMinute]
@@ -300,7 +302,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         balanceDate.maxDate = Date()
         balanceDate.target = self
         balanceDate.action = #selector(manualFieldChanged(_:))
-        balanceDate.setAccessibilityLabel("Balance confirmed date")
+        balanceDate.setAccessibilityLabel("Date you checked the balance")
         expiryKnown.target = self
         expiryKnown.action = #selector(toggleExpiry(_:))
         expiryDate.datePickerStyle = .textFieldAndStepper
@@ -317,9 +319,9 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
         let expiryControls = InterfaceControls.stack([expiryKnown, expiryDate], spacing: 6)
         let form = NSGridView(views: [
-            [InterfaceControls.label("Category"), manualCategory],
+            [InterfaceControls.label("Type of credit"), manualCategory],
             [InterfaceControls.label("Amount (USD)"), balanceField],
-            [InterfaceControls.label("Confirmed"), balanceDate],
+            [InterfaceControls.label("Checked on"), balanceDate],
             [InterfaceControls.label("Expires"), expiryControls]
         ])
         form.columnSpacing = 12
@@ -345,14 +347,14 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         manualDisclosure.setButtonType(.onOff)
         manualDisclosure.target = self
         manualDisclosure.action = #selector(toggleManualEditor(_:))
-        manualDisclosure.setAccessibilityLabel("Show manual balance editor")
+        manualDisclosure.setAccessibilityLabel("Show balance entry")
 
         manualToggleTitleButton.isBordered = false
         manualToggleTitleButton.font = .systemFont(ofSize: 13)
         manualToggleTitleButton.contentTintColor = BrandPalette.label
         manualToggleTitleButton.target = self
         manualToggleTitleButton.action = #selector(toggleManualEditorFromLabel(_:))
-        manualToggleTitleButton.setAccessibilityLabel("Manual balance")
+        manualToggleTitleButton.setAccessibilityLabel("Enter a balance yourself")
 
         let manualHeading = NSStackView(views: [manualDisclosure, manualToggleTitleButton])
         manualHeading.orientation = .horizontal
@@ -367,14 +369,31 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         creditsHeading.spacing = 12
         creditsHeading.detachesHiddenViews = true
 
-        let connectionSection = InterfaceControls.stack([Self.heading("Connection Details"), connectionGridContainer], spacing: 10)
+        connectionDisclosure.bezelStyle = .disclosure
+        connectionDisclosure.setButtonType(.onOff)
+        connectionDisclosure.target = self
+        connectionDisclosure.action = #selector(toggleConnectionDetails(_:))
+        connectionDisclosure.setAccessibilityLabel("Show connection details")
+        connectionToggleTitleButton.isBordered = false
+        connectionToggleTitleButton.font = BrandTypography.sectionTitle
+        connectionToggleTitleButton.contentTintColor = BrandPalette.label
+        connectionToggleTitleButton.target = self
+        connectionToggleTitleButton.action = #selector(toggleConnectionDetailsFromLabel(_:))
+        connectionToggleTitleButton.toolTip = "Where this account's readings come from, and exact dates."
+        let connectionHeading = NSStackView(views: [connectionDisclosure, connectionToggleTitleButton])
+        connectionHeading.orientation = .horizontal
+        connectionHeading.alignment = .centerY
+        connectionHeading.spacing = 6
+        connectionGridContainer.isHidden = true
+        let connectionSection = InterfaceControls.stack([connectionHeading, connectionGridContainer], spacing: 14)
+        connectionSection.detachesHiddenViews = true
         connectionGridContainer.widthAnchor.constraint(equalTo: connectionSection.widthAnchor).isActive = true
 
         deleteAccountButton.bezelStyle = .rounded
         deleteAccountButton.contentTintColor = BrandPalette.destructive
         deleteAccountButton.target = self
         deleteAccountButton.action = #selector(deleteAccount(_:))
-        deleteAccountButton.toolTip = "Remove this account profile from Little Limits"
+        deleteAccountButton.toolTip = "Remove this account from Little Limits. Your sign-in with the provider is not changed."
         let deleteSpacer = NSView()
         deleteSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let deleteRow = NSStackView(views: [deleteSpacer, deleteAccountButton])
@@ -383,44 +402,34 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
         accountEditor.orientation = .vertical
         accountEditor.alignment = .leading
-        accountEditor.spacing = 12
+        accountEditor.spacing = 18
         accountEditor.detachesHiddenViews = true
-        let headerSeparator = InterfaceControls.separator()
-        let historySeparator = InterfaceControls.separator()
-        let creditsSeparator = InterfaceControls.separator()
-        let connectionSeparator = InterfaceControls.separator()
+        let creditsSection = InterfaceControls.stack([creditsHeading, creditReadings, manualHeading, manualEditor], spacing: 14)
+        creditsSection.detachesHiddenViews = true
+        for view in [creditReadings, manualEditor] {
+            view.widthAnchor.constraint(equalTo: creditsSection.widthAnchor).isActive = true
+        }
         let sections: [NSView] = [
             headerRow,
-            headerSeparator,
-            attentionStack,
+            attentionCard,
             usageHeading,
             usageReadings,
             usageContextRow,
-            historySeparator,
-            historyHostingView,
-            creditsSeparator,
-            creditsHeading,
-            creditReadings,
-            manualHeading,
-            manualEditor,
-            connectionSeparator,
-            connectionSection,
+            CardSurfaceView(content: historyHostingView),
+            CardSurfaceView(content: creditsSection),
+            earnedResetCard,
+            CardSurfaceView(content: connectionSection),
             deleteRow
         ]
         for view in sections {
             accountEditor.addArrangedSubview(view)
-            if view !== manualHeading && view !== usageContextRow {
+            if view !== usageContextRow {
                 view.widthAnchor.constraint(equalTo: accountEditor.widthAnchor).isActive = true
             }
         }
-        accountEditor.setCustomSpacing(14, after: headerRow)
-        accountEditor.setCustomSpacing(16, after: headerSeparator)
-        accountEditor.setCustomSpacing(16, after: attentionStack)
-        accountEditor.setCustomSpacing(16, after: historySeparator)
-        accountEditor.setCustomSpacing(16, after: historyHostingView)
-        accountEditor.setCustomSpacing(16, after: creditsSeparator)
-        accountEditor.setCustomSpacing(16, after: connectionSeparator)
-        accountEditor.setCustomSpacing(16, after: connectionSection)
+        accountEditor.setCustomSpacing(20, after: headerRow)
+        accountEditor.setCustomSpacing(20, after: attentionCard)
+        accountEditor.setCustomSpacing(12, after: usageHeading)
 
         let document = FlippedDocumentView()
         scroll.documentView = document
@@ -466,6 +475,19 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         ])
     }
 
+    private func makeEarnedResetCard() -> CardSurfaceView {
+        earnedResetValue.font = BrandTypography.rounded(size: 20, weight: .bold)
+        earnedResetTiming.textColor = BrandPalette.secondaryLabel
+        let row = NSStackView(views: [earnedResetValue, earnedResetTiming])
+        row.orientation = .horizontal
+        row.alignment = .firstBaseline
+        row.spacing = 10
+        row.detachesHiddenViews = true
+        let explanation = InterfaceControls.label("Each one refills your limits early when you choose to use it with your provider.", size: 13)
+        let section = InterfaceControls.stack([Self.heading("Earned Resets"), row, explanation], spacing: 8)
+        return CardSurfaceView(content: section)
+    }
+
     func focusNameEditor() {
         _ = view
         guard model.canEditAccountMetadata, accountID != nil, let window = view.window else { return }
@@ -486,9 +508,9 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             manualSaveFeedbackRevision = nil
             clearManualFeedback()
         }
-        status.stringValue = model.isDemo ? "Demo accounts cannot be changed."
-            : model.isAllowingKeychainAccess ? "Allowing Keychain access…"
-            : model.isSigningInClaude ? "Claude sign-in is in progress."
+        status.stringValue = model.isDemo ? "These are example accounts, so they cannot be changed."
+            : model.isAllowingKeychainAccess ? "Waiting for your permission…"
+            : model.isSigningInClaude ? "Finish signing in to Claude in your browser."
             : model.isChangingAccounts ? "Updating account…" : ""
         status.isHidden = status.stringValue.isEmpty
         if pendingManualSaveFeedback, let target = manualSaveFeedbackRevision, model.completedAccountChanges >= target {
@@ -514,7 +536,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         retryAccountLoadButton.isEnabled = hasLoadError && isAccountLoadComplete() && onRetryAccountLoad != nil
         emptyState.isHidden = !model.profiles.isEmpty || hasLoadError
         emptyState.stringValue = isAccountLoadComplete()
-            ? "Add a Claude or Codex account to see remaining quota."
+            ? "Add an account to see how much room you have left."
             : "Loading accounts…"
         view.window?.recalculateKeyViewLoop()
     }
@@ -563,7 +585,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         nameField.isEditable = model.canEditAccountMetadata && profile != nil
         menuBarCheckbox.isEnabled = model.canEditAccountMetadata && profile != nil
         consoleButton.isHidden = profile?.provider != .claude
-        consoleButton.title = platformConnected ? "Manage API Credits…" : "Connect API Credits…"
+        consoleButton.title = platformConnected ? "Manage API Credits…" : "Show API Credits…"
         consoleButton.isEnabled = canSave && profile?.provider == .claude
         disconnectConsoleButton.isHidden = !platformConnected
         disconnectConsoleButton.isEnabled = canSave && platformConnected
@@ -618,8 +640,8 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
                 && !(model.manualCredits[id] ?? []).contains { $0.id == displayedCredits[index].id }
         } == true
         manualHelp.stringValue = needsConfirmation
-            ? "This saved balance came from the earlier unverified connection. Confirm it in billing, then choose Save Balance before it is shown as this account's balance."
-            : "Enter the amount shown in billing. This dated record does not update automatically."
+            ? "This balance was saved before the account was confirmed. Check it on the billing page, then choose Save Balance to show it here."
+            : "Copy the amount from the billing page. It stays as you typed it until you change it."
     }
 
     private func updateSelectionDescription() {
@@ -669,7 +691,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
     private func updateUsageSection(profile: AccountProfile, snapshot: AccountSnapshot?, now: Date) {
         if model.isRefreshing {
-            usageLastReadLabel.stringValue = "Refreshing…"
+            usageLastReadLabel.stringValue = "Checking…"
         } else if let fetchedAt = snapshot?.fetchedAt {
             usageLastReadLabel.stringValue = "Last read \(Self.shortTime(fetchedAt))"
         } else {
@@ -682,53 +704,70 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         let isOutdated = snapshot.map { InterfaceFormatting.isOutdated($0, now: now) } ?? true
 
         usageReadings.render(windows.isEmpty
-            ? [AccountReadingView.Reading(
-                label: "Usage",
-                value: "Unavailable",
-                timing: "",
+            ? [AccountCapacityView.Capacity(
+                title: "Usage",
+                value: "No reading yet",
+                status: "",
+                statusSymbolName: nil,
+                statusColor: BrandPalette.secondaryLabel,
+                timing: awaitingSignIn ? Self.codexSignInWait : "Choose Refresh to check this account.",
                 detail: awaitingSignIn ? Self.codexSignInWait
-                    : snapshot?.detail ?? "No usage reading yet. Choose Refresh Account to read usage.")]
-            : windows.map { usage in
-                let title = InterfaceFormatting.usageTitle(usage)
-                let reading = snapshot.map { InterfaceFormatting.reading(usage, snapshot: $0, now: now) }
-                    ?? (value: InterfaceFormatting.remaining(usage), timing: "")
-                let isMeasured = usage.isActive != false && usage.utilizationPercent?.isFinite == true
-                let remainingFraction = isMeasured ? min(1, max(0, (100 - (usage.utilizationPercent ?? 0)) / 100)) : nil
-                let tone: HomeReadingTone = (!isOutdated && isMeasured)
-                    ? HomeInterfaceFormatting.tone(for: usage, now: now)
-                    : .neutral
-                let pace: QuotaPace? = (!isOutdated && usage.role == .weekly && tone != .critical)
-                    ? QuotaPace(window: usage, now: now)
-                    : nil
-                let paceFraction = pace.map { min(1, max(0, (100 - $0.elapsedPercent) / 100)) }
-
-                var timing = reading.timing
-                if timing.hasPrefix("Resets in "), let date = usage.resetsAt {
-                    timing += " · \(HomeInterfaceFormatting.scheduleText(date, now: now, calendar: .current))"
-                }
-                if let pace {
-                    timing = timing.isEmpty
-                        ? HomeInterfaceFormatting.paceText(pace.verdict)
-                        : "\(timing) · \(HomeInterfaceFormatting.paceText(pace.verdict))"
-                }
-
-                var detail = "\(title): \(reading.value). \(InterfaceFormatting.reset(usage, snapshot: snapshot, now: now))"
-                if let pace {
-                    detail += ". \(HomeInterfaceFormatting.paceSentence(pace))."
-                }
-
-                return AccountReadingView.Reading(
-                    label: title,
-                    value: reading.value,
-                    timing: timing,
-                    detail: detail,
-                    remainingFraction: remainingFraction,
-                    paceFraction: paceFraction,
-                    tone: tone,
-                    isStale: isOutdated)
-            })
+                    : snapshot?.detail ?? "No reading yet. Choose Refresh to check this account.",
+                remainingFraction: nil,
+                tone: .neutral,
+                isStale: false)]
+            : windows.map { capacity($0, snapshot: snapshot, isOutdated: isOutdated, now: now) })
 
         updateUsageContextLine(profile: profile, snapshot: snapshot, now: now, isOutdated: isOutdated)
+    }
+
+    private func capacity(_ window: UsageWindow, snapshot: AccountSnapshot?, isOutdated: Bool,
+                          now: Date) -> AccountCapacityView.Capacity {
+        let title = InterfaceFormatting.usageTitle(window)
+        let used = window.isActive == false ? nil : window.utilizationPercent.flatMap { $0.isFinite ? $0 : nil }
+        let fraction = used.map { min(1, max(0, (100 - $0) / 100)) }
+        let tone = isOutdated || fraction == nil ? .neutral : HomeInterfaceFormatting.tone(for: window, now: now)
+        let value = fraction == nil
+            ? (window.isActive == false ? "Not in use" : "No reading right now")
+            : InterfaceFormatting.remaining(window)
+        let reading = snapshot.map { InterfaceFormatting.reading(window, snapshot: $0, now: now) }
+        var detail = "\(title): \(reading?.value ?? value). \(InterfaceFormatting.reset(window, snapshot: snapshot, now: now))."
+        var status = ""
+        var symbolName = tone.symbolName ?? "checkmark.circle.fill"
+        var statusColor = tone == .neutral ? BrandPalette.success : tone.symbolColor
+        if fraction != nil {
+            if isOutdated {
+                status = "Last known reading"
+                symbolName = "clock"
+                statusColor = BrandPalette.secondaryLabel
+            } else if tone == .neutral, window.role == .weekly, let pace = QuotaPace(window: window, now: now) {
+                status = HomeInterfaceFormatting.paceText(pace.verdict)
+                detail += " \(HomeInterfaceFormatting.paceSentence(pace))."
+                if pace.verdict == .ahead {
+                    symbolName = "hare.fill"
+                    statusColor = BrandPalette.warning
+                }
+            } else {
+                status = switch tone {
+                case .neutral: (fraction ?? 0) >= 0.5 ? "Plenty of room" : "Some room left"
+                case .useSoon, .warning, .almostOut, .critical: tone.word ?? ""
+                }
+            }
+        }
+        let timing = window.isActive != false && !isOutdated && window.resetsAt.map { $0 > now } == true
+            ? window.resetsAt.map { "Resets \(HomeInterfaceFormatting.scheduleText($0, now: now, calendar: .current))" } ?? ""
+            : reading?.timing ?? ""
+        return AccountCapacityView.Capacity(
+            title: title,
+            value: value,
+            status: status,
+            statusSymbolName: symbolName,
+            statusColor: statusColor,
+            timing: timing,
+            detail: detail,
+            remainingFraction: fraction,
+            tone: tone,
+            isStale: isOutdated)
     }
 
     private func updateUsageContextLine(profile: AccountProfile, snapshot: AccountSnapshot?, now: Date, isOutdated: Bool) {
@@ -738,7 +777,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             usageContextIcon.isHidden = false
             usageContextLabel.stringValue = HomeInterfaceFormatting.usableText(usableAt, now: now)
             usageContextLabel.textColor = isOutdated ? BrandPalette.secondaryLabel : BrandPalette.destructive
-            usageContextLabel.toolTip = usableAt.map { "Usable at \(InterfaceFormatting.exactDate($0))." }
+            usageContextLabel.toolTip = usableAt.map { "Ready again at \(InterfaceFormatting.exactDate($0))." }
             usageContextRow.isHidden = false
             return
         }
@@ -751,7 +790,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
                 usageContextIcon.image = NSImage(systemSymbolName: "arrow.right.circle.fill", accessibilityDescription: nil)
                 usageContextIcon.contentTintColor = BrandPalette.markBlue
                 usageContextIcon.isHidden = false
-                usageContextLabel.stringValue = "Recommended to use first for \(profile.provider.title)"
+                usageContextLabel.stringValue = "Use this \(profile.provider.title) account first"
                 usageContextLabel.textColor = BrandPalette.secondaryLabel
                 usageContextLabel.toolTip = pick.reason
                 usageContextRow.isHidden = false
@@ -764,20 +803,22 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
     private func updateCreditsSection(profile: AccountProfile, snapshot: AccountSnapshot?, now: Date) {
         let credits = snapshot?.credits ?? UsageService.unavailableCredits(for: profile.provider)
-        var creditRows = credits.filter { !$0.id.hasPrefix("quota_reset_") }.map { credit in
+        let creditRows = credits.filter { !$0.id.hasPrefix("quota_reset_") }.map { credit in
             AccountReadingView.Reading(
                 label: InterfaceFormatting.compactCreditTitle(credit),
                 value: InterfaceFormatting.credit(credit),
                 timing: InterfaceFormatting.compactCreditTiming(credit, now: now),
                 detail: InterfaceFormatting.creditDetail(credit, now: now))
         }
-        if let earned = InterfaceFormatting.earnedResets(credits, isCurrentReading: snapshot?.state == .available, now: now) {
-            creditRows.append(AccountReadingView.Reading(
-                label: "Earned resets",
-                value: earned.value,
-                timing: earned.timing,
-                detail: earned.detail))
+        let earned = InterfaceFormatting.earnedResets(credits, isCurrentReading: snapshot?.state == .available, now: now)
+        earnedResetCard.isHidden = earned == nil
+        if let earned {
+            earnedResetValue.stringValue = earned.value
+            earnedResetTiming.stringValue = earned.timing
+            earnedResetTiming.isHidden = earned.timing.isEmpty
+            earnedResetCard.toolTip = earned.detail
         }
+        creditReadings.isHidden = creditRows.isEmpty
         creditReadings.render(creditRows)
     }
 
@@ -798,7 +839,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
                 symbolName: "person.crop.circle.badge.clock",
                 isDestructive: false,
                 title: Self.codexSignInWait,
-                detail: "Finish sign-in in Terminal. This page updates automatically when complete.",
+                detail: "Finish signing in there. This page updates by itself.",
                 toolTip: "Finish the sign-in in Terminal. This page updates when it completes.",
                 actions: actions))
         } else if let snapshot {
@@ -806,11 +847,11 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             case .authenticationRequired:
                 if profile.source == .claudeOAuth, snapshot.needsKeychainPermission {
                     let cause = Self.singleLineDetail(snapshot.detail)
-                        ?? "Allow access to read the saved Claude sign-in without signing in again."
+                        ?? "Little Limits needs your permission to use the Claude sign-in saved on this Mac."
                     items.append(AttentionItem(
                         symbolName: "key.fill",
                         isDestructive: true,
-                        title: "Keychain access needed",
+                        title: "Permission needed",
                         detail: cause,
                         toolTip: snapshot.detail ?? cause,
                         actions: [.allowKeychain]))
@@ -818,20 +859,20 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
                     items.append(AttentionItem(
                         symbolName: "person.crop.circle.badge.exclamationmark.fill",
                         isDestructive: true,
-                        title: "Sign-in required · Run codex login in Terminal, then refresh.",
+                        title: "Sign-in required. Run codex login in Terminal, then choose Refresh.",
                         detail: Self.singleLineDetail(snapshot.detail),
                         toolTip: snapshot.detail ?? "Run codex login in Terminal, then refresh this account.",
                         actions: [.copyCodexLogin(copied: copiedCodexLogin), .refresh(title: "Refresh")]))
                 } else {
                     let title = snapshot.windows.isEmpty
                         ? "Sign-in required"
-                        : "Sign-in required · showing last known readings"
+                        : "Sign-in required. These are the last known readings."
                     items.append(AttentionItem(
                         symbolName: "person.crop.circle.badge.exclamationmark.fill",
                         isDestructive: true,
                         title: title,
                         detail: Self.singleLineDetail(snapshot.detail),
-                        toolTip: snapshot.detail ?? "Reconnect this account to read current quota.",
+                        toolTip: snapshot.detail ?? "Reconnect this account to see fresh readings.",
                         actions: [.reconnect]))
                 }
             case .unavailable:
@@ -839,17 +880,17 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
                     items.append(AttentionItem(
                         symbolName: "clock",
                         isDestructive: false,
-                        title: "Waiting for first Antigravity CLI session. Run agy in Terminal to record quota.",
+                        title: "Waiting for Antigravity. Use it once in Terminal by typing agy, and your limits show up here.",
                         detail: nil,
-                        toolTip: snapshot.detail ?? "Run agy in Terminal to record Antigravity quota.",
+                        toolTip: snapshot.detail ?? "Antigravity shares its limits when it runs. Type agy in Terminal to start it.",
                         actions: [.refresh(title: "Refresh")]))
                 } else {
                     items.append(AttentionItem(
                         symbolName: "exclamationmark.circle",
                         isDestructive: false,
-                        title: "Unavailable",
+                        title: "No reading right now",
                         detail: Self.singleLineDetail(snapshot.detail),
-                        toolTip: snapshot.detail ?? "Could not read quota from the provider.",
+                        toolTip: snapshot.detail ?? "The provider did not answer with your limits. Little Limits will keep trying.",
                         actions: [.refresh(title: "Try Again")]))
                 }
             case .stale:
@@ -858,16 +899,16 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
                     isDestructive: false,
                     title: staleMessage(snapshot.fetchedAt),
                     detail: Self.singleLineDetail(snapshot.detail),
-                    toolTip: snapshot.detail ?? "Refresh to read current usage.",
+                    toolTip: snapshot.detail ?? "Choose Refresh to check this account again.",
                     actions: [.refresh(title: "Refresh")]))
             case .available:
                 if profile.source == .antigravityCLI, snapshot.fetchedAt == nil {
                     items.append(AttentionItem(
                         symbolName: "clock",
                         isDestructive: false,
-                        title: "Waiting for first Antigravity CLI session. Run agy in Terminal to record quota.",
+                        title: "Waiting for Antigravity. Use it once in Terminal by typing agy, and your limits show up here.",
                         detail: nil,
-                        toolTip: "Run agy in Terminal to record Antigravity quota.",
+                        toolTip: "Antigravity shares its limits when it runs. Type agy in Terminal to start it.",
                         actions: [.refresh(title: "Refresh")]))
                 } else if snapshot.fetchedAt.map({ !AccountSnapshot.isObservationCurrent($0, now: now) }) == true
                     || snapshot.currentWindows.contains(where: { $0.resetsAt.map { $0 <= now } == true }) {
@@ -876,15 +917,15 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
                         isDestructive: false,
                         title: staleMessage(snapshot.fetchedAt),
                         detail: Self.singleLineDetail(snapshot.detail),
-                        toolTip: snapshot.detail ?? "Refresh to read current usage.",
+                        toolTip: snapshot.detail ?? "Choose Refresh to check this account again.",
                         actions: [.refresh(title: "Refresh")]))
                 } else if snapshot.fetchedAt == nil && !snapshot.windows.isEmpty {
                     items.append(AttentionItem(
                         symbolName: "clock",
                         isDestructive: false,
-                        title: "Last read time unknown",
+                        title: "Not sure when this was last read",
                         detail: nil,
-                        toolTip: "No observation time was reported.",
+                        toolTip: "The provider did not say when this reading was taken.",
                         actions: []))
                 }
             }
@@ -892,9 +933,9 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             items.append(AttentionItem(
                 symbolName: "clock",
                 isDestructive: false,
-                title: "Waiting for first Antigravity CLI session. Run agy in Terminal to record quota.",
+                title: "Waiting for Antigravity. Use it once in Terminal by typing agy, and your limits show up here.",
                 detail: nil,
-                toolTip: "Run agy in Terminal to record Antigravity quota.",
+                toolTip: "Antigravity shares its limits when it runs. Type agy in Terminal to start it.",
                 actions: [.refresh(title: "Refresh")]))
         } else {
             items.append(AttentionItem(
@@ -902,7 +943,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
                 isDestructive: false,
                 title: "No reading yet",
                 detail: nil,
-                toolTip: "Refresh to read current usage.",
+                toolTip: "Choose Refresh to check this account again.",
                 actions: [.refresh(title: "Refresh")]))
         }
 
@@ -910,7 +951,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             items.append(AttentionItem(
                 symbolName: "exclamationmark.circle",
                 isDestructive: false,
-                title: "API Credits need attention",
+                title: "API credits need attention",
                 detail: Self.singleLineDetail(consoleError),
                 toolTip: consoleError,
                 actions: [.manageConsole]))
@@ -920,9 +961,9 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             items.append(AttentionItem(
                 symbolName: "exclamationmark.circle",
                 isDestructive: false,
-                title: "Manual balance needs confirmation",
-                detail: "Review the saved balance before it is shown for this account.",
-                toolTip: "Confirm the saved manual balance in billing.",
+                title: "Please check your saved balance",
+                detail: "Compare it with the billing page before it is shown here.",
+                toolTip: "Compare the saved balance with the billing page, then save it.",
                 actions: [.reviewManualBalance]))
         }
 
@@ -931,9 +972,9 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             items.append(AttentionItem(
                 symbolName: "info.circle",
                 isDestructive: false,
-                title: "Using legacy Claude Code capture. Reconnect in your browser for live readings.",
+                title: "This account uses an older connection. Reconnect in your browser for live readings.",
                 detail: nil,
-                toolTip: "Reconnect this account in your browser to read subscription quota directly.",
+                toolTip: "Reconnect in your browser so readings update by themselves.",
                 actions: [.reconnect]))
         }
 
@@ -951,7 +992,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             attentionStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: attentionStack.widthAnchor).isActive = true
         }
-        attentionStack.isHidden = items.isEmpty
+        attentionCard.isHidden = items.isEmpty
     }
 
     private func makeAttentionRow(for item: AttentionItem) -> NSView {
@@ -1010,14 +1051,14 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             button.toolTip = "Open Terminal with the Codex sign-in command"
         case .cancelCodexSetup(let removeIfUnread):
             button = NSButton(title: removeIfUnread ? "Cancel Setup" : "Cancel", target: self, action: #selector(cancelCodexSetup(_:)))
-            button.toolTip = removeIfUnread ? "Cancel sign-in and remove this unread account" : "Stop waiting for Terminal sign-in"
+            button.toolTip = removeIfUnread ? "Cancel sign-in and remove this account" : "Stop waiting for Terminal sign-in"
         case .allowKeychain:
-            button = NSButton(title: "Allow Keychain Access…", target: self, action: #selector(allowKeychainAccess(_:)))
-            button.toolTip = "Reads this account's existing saved sign-in. macOS may ask for access. This does not start a new sign-in or replace credentials."
+            button = NSButton(title: "Allow Access…", target: self, action: #selector(allowKeychainAccess(_:)))
+            button.toolTip = "macOS may ask you to confirm. This uses the sign-in already saved on this Mac and does not change it."
             button.isEnabled = canModifyAccounts && !model.isAllowingKeychainAccess
         case .copyCodexLogin(let copied):
-            button = NSButton(title: copied ? "Copied" : "Copy codex login", target: self, action: #selector(copyCodexLogin(_:)))
-            button.toolTip = "Copy codex login to paste in Terminal"
+            button = NSButton(title: copied ? "Copied" : "Copy Command", target: self, action: #selector(copyCodexLogin(_:)))
+            button.toolTip = "Copy codex login, then paste it in Terminal"
         case .reconnect:
             button = NSButton(title: "Reconnect…", target: self, action: #selector(reconnect(_:)))
             button.isEnabled = canModifyAccounts && profile?.source != .codexDefaultLogin
@@ -1061,8 +1102,8 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
     }
 
     private func staleMessage(_ fetchedAt: Date?) -> String {
-        guard let fetchedAt else { return "Stale" }
-        return "Stale · last read \(Self.shortTime(fetchedAt))"
+        guard let fetchedAt else { return "Out of date" }
+        return "Out of date. Last read \(Self.shortTime(fetchedAt))"
     }
 
     private static func shortTime(_ date: Date) -> String {
@@ -1088,7 +1129,19 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         if isOpen {
             balanceDate.maxDate = Date()
         }
-        sender.setAccessibilityLabel(isOpen ? "Hide manual balance editor" : "Show manual balance editor")
+        sender.setAccessibilityLabel(isOpen ? "Hide balance entry" : "Show balance entry")
+        view.window?.recalculateKeyViewLoop()
+    }
+
+    @objc private func toggleConnectionDetailsFromLabel(_ sender: Any?) {
+        connectionDisclosure.state = connectionDisclosure.state == .on ? .off : .on
+        toggleConnectionDetails(connectionDisclosure)
+    }
+
+    @objc private func toggleConnectionDetails(_ sender: NSButton) {
+        let isOpen = sender.state == .on
+        connectionGridContainer.isHidden = !isOpen
+        sender.setAccessibilityLabel(isOpen ? "Hide connection details" : "Show connection details")
         view.window?.recalculateKeyViewLoop()
     }
 
@@ -1123,18 +1176,18 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             rows.append(ConnectionDetailRow(key: "Plan", value: plan, isError: false, pathToReveal: nil, pathCopied: false))
         }
         let sourceDetail = switch profile.source {
-        case .claudeOAuth: "This account's Claude subscription sign-in. The usage endpoint is experimental."
-        case .claudeCLI: "Captured Claude Code quota. Choose Reconnect… to read subscription usage directly."
-        case .codexCLI: "This account's own Codex CLI login. Your existing CLI login is preserved."
-        case .codexDefaultLogin: "The Codex CLI login on this Mac, read without changing it."
-        case .antigravityCLI: "Captured Antigravity CLI quota. Updates when Antigravity runs."
-        case .manual: "Dated manual readings."
-        case .demo: "Example account. Readings are fictional."
+        case .claudeOAuth: "Your Claude sign-in in this app. Claude may change how it shares these readings."
+        case .claudeCLI: "Readings shared by Claude Code. Choose Reconnect… for live readings."
+        case .codexCLI: "This account's own Codex sign-in. Your usual Codex sign-in is not changed."
+        case .codexDefaultLogin: "The Codex sign-in on this Mac. It is only read, never changed."
+        case .antigravityCLI: "Readings shared by Antigravity. They update when Antigravity runs."
+        case .manual: "Readings entered by hand."
+        case .demo: "Example account with made-up readings."
         }
         rows.append(ConnectionDetailRow(key: "Source", value: sourceDetail, isError: false, pathToReveal: nil, pathCopied: false))
         if let path = profile.sourcePath {
             rows.append(ConnectionDetailRow(
-                key: "Configuration",
+                key: "Folder on this Mac",
                 value: path,
                 isError: false,
                 pathToReveal: path,
@@ -1142,7 +1195,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         }
         if let organization = model.consoleConnections[id] {
             rows.append(ConnectionDetailRow(
-                key: "API Credits org",
+                key: "API credits organization",
                 value: organization,
                 isError: false,
                 pathToReveal: nil,
@@ -1158,7 +1211,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             for window in snapshot.windows {
                 let title = InterfaceFormatting.usageTitle(window)
                 if window.isActive == false {
-                    rows.append(ConnectionDetailRow(key: title, value: "Inactive", isError: false, pathToReveal: nil, pathCopied: false))
+                    rows.append(ConnectionDetailRow(key: title, value: "Not in use", isError: false, pathToReveal: nil, pathCopied: false))
                 } else {
                     rows.append(ConnectionDetailRow(
                         key: "\(title) resets",
@@ -1197,7 +1250,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
             } else if let detail = snapshot.detail {
                 let isError = snapshot.state == .unavailable || snapshot.state == .authenticationRequired
                 rows.append(ConnectionDetailRow(
-                    key: isError ? "Error" : "Status",
+                    key: isError ? "Problem" : "Status",
                     value: detail,
                     isError: isError,
                     pathToReveal: nil,
@@ -1206,7 +1259,7 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
         }
         if let message = model.consoleMessages[id] {
             rows.append(ConnectionDetailRow(
-                key: "API Credits error",
+                key: "API credits problem",
                 value: message,
                 isError: true,
                 pathToReveal: nil,
@@ -1238,13 +1291,13 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
 
                 let revealButton = NSButton(title: "Reveal in Finder", target: self, action: #selector(revealConfigurationPath(_:)))
                 revealButton.controlSize = .small
-                revealButton.toolTip = "Show this configuration path in Finder"
+                revealButton.toolTip = "Show this folder in Finder"
                 revealButton.setContentHuggingPriority(.required, for: .horizontal)
                 revealButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
                 let copyButton = NSButton(title: row.pathCopied ? "Copied" : "Copy Path", target: self, action: #selector(copyConfigurationPath(_:)))
                 copyButton.controlSize = .small
-                copyButton.toolTip = "Copy this configuration path"
+                copyButton.toolTip = "Copy the folder location"
                 copyButton.setContentHuggingPriority(.required, for: .horizontal)
                 copyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -1553,7 +1606,8 @@ final class AccountDetailViewController: NSViewController, WindowToolbarContribu
     }
 
     private static func heading(_ text: String) -> NSTextField {
-        let label = InterfaceControls.label(text, size: 15, weight: .semibold)
+        let label = InterfaceControls.label(text)
+        label.font = BrandTypography.sectionTitle
         label.textColor = BrandPalette.label
         return label
     }

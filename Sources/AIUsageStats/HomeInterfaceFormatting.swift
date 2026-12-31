@@ -48,17 +48,7 @@ enum HomeReadingTone: Equatable {
 }
 
 enum StateSymbolColor {
-    static let warning = NSColor(name: nil) { appearance in
-        let value = switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua,
-                                                       .accessibilityHighContrastDarkAqua]) {
-        case .darkAqua: 0xff9f0a
-        case .accessibilityHighContrastAqua: 0x8f4e00
-        case .accessibilityHighContrastDarkAqua: 0xffb340
-        default: 0xa35a00
-        }
-        return NSColor(srgbRed: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
-                       blue: CGFloat(value & 0xff) / 255, alpha: 1)
-    }
+    static let warning = BrandPalette.warning
     static let critical = BrandPalette.destructive
 }
 
@@ -167,7 +157,15 @@ struct HomeProviderSummary: Equatable {
         var toolTip: String
     }
 
+    struct Status: Equatable {
+        var text: String
+        var tone: HomeReadingTone
+        var symbolName: String
+        var isUnknown = false
+    }
+
     struct UseFirstSummary: Equatable {
+        var label: String
         var accountID: UUID?
         var accountName: String
         var context: String
@@ -192,6 +190,7 @@ struct HomeProviderSummary: Equatable {
     var headlineAccessibilityLabel: String
     var headlineToolTip: String
     var segments: [Segment]
+    var status: Status
     var useFirst: UseFirstSummary?
     var nextResetValue: String
     var nextResetDetail: String
@@ -242,7 +241,7 @@ enum HomeText {
     static func label(_ string: String, size: CGFloat, weight: NSFont.Weight = .regular,
                       digits: Bool = false, color: NSColor = BrandPalette.label) -> NSTextField {
         let field = HomeStaticTextField(labelWithString: string)
-        field.font = digits ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+        field.font = BrandTypography.text(size: size, weight: weight, digits: digits)
         field.textColor = color
         field.lineBreakMode = .byTruncatingTail
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -299,27 +298,28 @@ final class HomePassImageView: NSImageView {
 }
 
 enum HomeInterfaceFormatting {
-    static let emptyPeriodText = "No reported resets in this period."
-    static let addAccountTitle = "Add an Account"
-    static let addAccountMessage = "See how much is left on each Claude and Codex account, and when it resets."
+    static let emptyPeriodText = "Nothing resets in these dates."
+    static let addAccountTitle = "Welcome to Little Limits"
+    static let addAccountMessage = "See how much room you have left with Claude and Codex, and when it resets. Connect one to begin."
     static func addAccountMessage(includesGoogle: Bool) -> String {
         includesGoogle
-            ? "See how much is left on each Claude, Codex, and Google account, and when it resets."
+            ? "See how much room you have left with Claude, Codex, and Antigravity, and when it resets. Connect one to begin."
             : addAccountMessage
     }
-    static let loadingMessage = "Loading accounts…"
-    static let loadErrorTitle = "Accounts Could Not Be Loaded"
-    static let loadErrorMessage = "Your saved accounts were not changed."
-    static let sessionColumnHelp = "Remaining quota for the 5-hour window. A window is placed here only when its reported duration is 5 hours, or when its name says 5 hours and no duration was reported."
-    static let weeklyColumnHelp = "Remaining quota for the weekly window. Other durations stay in the last quota column."
-    static let otherColumnHelp = "Every other reported quota window, including model-scoped limits such as Weekly · Fable 5. Names come from the reading."
-    static let earnedColumnHelp = "Earned resets available and their next expiry. Expiry is separate from usage window resets and is not placed on the calendar."
+    static let loadingMessage = "Getting your accounts ready…"
+    static let loadErrorTitle = "Your Accounts Did Not Open"
+    static let loadErrorMessage = "Your saved accounts are safe and unchanged. Try opening them again."
+    static let sessionColumnHelp = "How much you can still use in the current 5-hour window. It fills back up when the window resets."
+    static let weeklyColumnHelp = "How much you can still use this week. It fills back up when the week resets."
+    static let otherColumnHelp = "Extra limits that cover only some models, such as Weekly · Fable 5."
+    static let earnedColumnHelp = "Resets you have earned. Each one can fill a limit back up early. Use them before they expire."
     static var updatedColumnHelp: String {
         let zone = TimeZone.current
-        return "When this account's usage was last read. Times are in \(zone.abbreviation() ?? zone.identifier)."
+        return "When this account was last checked. Times are in \(zone.abbreviation() ?? zone.identifier)."
     }
+    static let noReadingText = "No reading"
     static let unknownResetText = "Reset time unknown"
-    static let noPendingResetText = "No reset pending"
+    static let noPendingResetText = "Nothing to reset yet"
 
     static func periodTitle(mode: UsageCalendarMode, period: UsageCalendarPeriod, anchor: Date, calendar: Calendar) -> String {
         switch mode {
@@ -365,7 +365,7 @@ enum HomeInterfaceFormatting {
         let sessions = windows.filter { $0.role == .session }
         let others = otherScopeLabels(accounts)
         let otherTitle = others.count == 1 ? others.first ?? "Other limits" : "Other limits"
-        return HomeColumnHeadings(session: sharedDurationTitle(sessions) ?? "Session", weekly: "Weekly", other: otherTitle)
+        return HomeColumnHeadings(session: sharedDurationTitle(sessions) ?? "Short window", weekly: "Weekly", other: otherTitle)
     }
 
     static func rows(for accounts: [UsageOverviewAccount], allAccounts: [UsageOverviewAccount]? = nil,
@@ -427,7 +427,7 @@ enum HomeInterfaceFormatting {
                                           tone: eventTone, isWeekly: event.window.role == .weekly || event.window.durationMinutes == 10_080,
                                           shortIdentity: event.shortIdentity,
                                           accessibilityLabel: label,
-                                          toolTip: "\(label). Latest reading, not a forecast.", dayIndex: dayIndex)
+                                          toolTip: "\(label). This is the latest reading, not a forecast.", dayIndex: dayIndex)
         }
     }
 
@@ -449,11 +449,11 @@ enum HomeInterfaceFormatting {
                 return HomeAttentionItem(
                     id: account.id,
                     state: .keychainAccessNeeded,
-                    word: "Keychain access needed",
+                    word: "Permission needed",
                     account: name,
                     detail: nil,
                     action: .allowKeychain,
-                    help: "Read the saved credential for \(name) from Keychain without signing in again.")
+                    help: "Let Little Limits use the saved sign-in for \(name), so you do not have to sign in again.")
             }
             let basis = readingBasis(account, now: now)
             let reconnectable = account.profile.source != .codexDefaultLogin
@@ -467,11 +467,11 @@ enum HomeInterfaceFormatting {
                 detail = reconnectable ? nil : "Sign in to the Codex CLI first"
                 help = reconnectable ? "Sign in to \(name) again." : "Sign in to the Codex CLI in Terminal, then refresh \(name)."
             case .historical:
-                word = "Stale"
-                detail = account.snapshot?.fetchedAt.flatMap { $0 <= now ? "last read \(timeText($0))" : nil }
+                word = "Out of date"
+                detail = account.snapshot?.fetchedAt.flatMap { $0 <= now ? "last read at \(timeText($0))" : nil }
                 help = "Read \(name) again."
             case .unavailable:
-                word = "Unavailable"
+                word = "No reading right now"
                 help = "Try reading \(name) again."
             case .absent:
                 word = absentStatus(account)
@@ -500,7 +500,7 @@ enum HomeInterfaceFormatting {
         })
         let accountsByID = Dictionary(uniqueKeysWithValues: overview.accounts.map { ($0.id, $0) })
         let providers = overview.providers.filter { provider in
-            provider.accountCount > 1 && (providerFilter == nil || providerFilter == provider.provider)
+            provider.accountCount > 0 && (providerFilter == nil || providerFilter == provider.provider)
         }
         return providers.map { provider in
             let members = overview.accounts.filter { $0.profile.provider == provider.provider }
@@ -510,7 +510,7 @@ enum HomeInterfaceFormatting {
             let headlineHelp = poolHelp(weeklyPool, names: names)
             let segments = poolSegments(weeklyPool, accountsByID: accountsByID, now: now)
             let useFirst = useFirstSummary(for: provider.provider, members: members, now: now, calendar: calendar)
-            let reset = nextResetText(provider.nextReset, names: names, now: now, calendar: calendar,
+            let reset = nextResetText(provider.nextReset, names: names, showsAccounts: members.count > 1, now: now, calendar: calendar,
                                       shareOf: weeklyPool.capacityPercent)
             let scopedPools = provider.scopedWeekly.filter { $0.countedAccountIDs.count + $0.unknownAccountIDs.count > 1 }
             let scopedLines = scopedPools.map { pool -> HomeProviderSummary.ScopedLine in
@@ -529,12 +529,13 @@ enum HomeInterfaceFormatting {
             let forecast = forecasts[provider.provider]
             return HomeProviderSummary(
                 provider: provider.provider,
-                accountCountText: "\(provider.accountCount) account\(provider.accountCount == 1 ? "" : "s")",
+                accountCountText: members.count == 1 ? members[0].shortIdentity : "\(members.count) accounts",
                 headlineValue: headlineValue,
                 headlineDetail: headlineDetail,
                 headlineAccessibilityLabel: "\(provider.provider.title) weekly total, \(headlineValue)\(headlineDetail.isEmpty ? "" : ", \(headlineDetail)")",
                 headlineToolTip: headlineHelp,
                 segments: segments,
+                status: providerStatus(weeklyPool, members: members, now: now, calendar: calendar),
                 useFirst: useFirst,
                 nextResetValue: reset.value,
                 nextResetDetail: reset.detail,
@@ -543,6 +544,33 @@ enum HomeInterfaceFormatting {
                 forecastIsAlert: forecast?.isAlert ?? false,
                 forecastToolTip: forecast?.toolTip,
                 scopedLines: scopedLines)
+        }
+    }
+
+    private static func providerStatus(_ pool: QuotaPool, members: [UsageOverviewAccount], now: Date,
+                                       calendar: Calendar) -> HomeProviderSummary.Status {
+        func status(_ text: String, _ tone: HomeReadingTone) -> HomeProviderSummary.Status {
+            HomeProviderSummary.Status(text: text, tone: tone, symbolName: tone.symbolName ?? "checkmark.circle.fill")
+        }
+        let usability = members.map { AccountUsability(snapshot: $0.snapshot, now: now) }
+        let readyDates = usability.compactMap { state -> Date?? in
+            guard case .exhausted(let date) = state else { return nil }
+            return .some(date)
+        }
+        if !members.isEmpty, readyDates.count == members.count {
+            guard let ready = readyDates.compactMap({ $0 }).min() else { return status("Limit reached", .critical) }
+            return status("Limit reached. Ready again \(scheduleText(ready, now: now, calendar: calendar))", .critical)
+        }
+        guard let remaining = pool.remainingPercent, pool.capacityPercent > 0 else {
+            return HomeProviderSummary.Status(text: "Waiting for a fresh reading", tone: .neutral,
+                                              symbolName: "questionmark.circle.fill", isUnknown: true)
+        }
+        let share = remaining / pool.capacityPercent * 100
+        switch QuotaLevel(percentLeft: share) {
+        case .limitReached: return status("Limit reached for the week", .critical)
+        case .almostOut: return status("Almost out for the week", .almostOut)
+        case .low: return status("Getting low for the week", .warning)
+        case .useSoon, nil: return status(share >= 50 ? "Plenty of room this week" : "Some room left this week", .neutral)
         }
     }
 
@@ -578,17 +606,15 @@ enum HomeInterfaceFormatting {
         case .picked:
             let matched = pickedAccount(for: pick, in: members)
             let accountName = matched?.shortIdentity ?? pick.shortLabel ?? pick.account ?? "Account"
-            var contextParts: [String] = []
-            if let weekly = matched?.snapshot?.currentWindows.first(where: { $0.role == .weekly }),
-               let remaining = remainingPercent(weekly) {
-                contextParts.append("\(RemainingPercentText.format(remaining)) left")
-                if let resetsAt = weekly.resetsAt, resetsAt > now {
-                    contextParts.append("resets in \(UsageFormatting.countdown(to: resetsAt, now: now))")
-                }
-            }
-            let context = contextParts.joined(separator: " · ")
-            let spoken = "Use first for \(provider.title): \(accountName)\(context.isEmpty ? "" : ", \(context)"). \(pick.reason)"
+            let windows = matched?.snapshot?.currentWindows ?? []
+            let context = [(UsageWindowRole.session, "for the next few hours"), (.weekly, "for the week")].compactMap { role, span -> String? in
+                guard let window = windows.first(where: { $0.role == role }), let remaining = remainingPercent(window) else { return nil }
+                return "\(RemainingPercentText.format(remaining)) left \(span)"
+            }.joined(separator: "\n")
+            let label = members.count > 1 ? "Use first" : "Right now"
+            let spoken = "\(label) for \(provider.title): \(accountName)\(context.isEmpty ? "" : ", \(context.replacingOccurrences(of: "\n", with: ", "))"). \(pick.reason)"
             return HomeProviderSummary.UseFirstSummary(
+                label: label,
                 accountID: matched?.id,
                 accountName: accountName,
                 context: context,
@@ -596,11 +622,13 @@ enum HomeInterfaceFormatting {
                 toolTip: pick.reason,
                 accessibilityLabel: spoken)
         case .noneUsable:
-            let context = pick.usableAt.map { usableText($0, now: now) } ?? "No current account with room"
-            let spoken = "Use first for \(provider.title): None usable. \(context). \(pick.reason)"
+            let context = pick.usableAt.map { usableText($0, now: now) } ?? "Refresh to check for room"
+            let label = members.count > 1 ? "Use first" : "Right now"
+            let spoken = "\(label) for \(provider.title): Nothing ready yet. \(context). \(pick.reason)"
             return HomeProviderSummary.UseFirstSummary(
+                label: label,
                 accountID: nil,
-                accountName: "None usable",
+                accountName: "Nothing ready yet",
                 context: context,
                 isNoneUsable: true,
                 toolTip: pick.reason,
@@ -636,7 +664,7 @@ enum HomeInterfaceFormatting {
     }
 
     static func poolValue(_ pool: QuotaPool) -> String {
-        if pool.countedAccountIDs.isEmpty, pool.unknownAccountIDs.isEmpty { return "Not supported" }
+        if pool.countedAccountIDs.isEmpty, pool.unknownAccountIDs.isEmpty { return "No weekly limit reported" }
         guard let remaining = pool.remainingPercent else { return "Unknown" }
         return "\(RemainingPercentText.format(remaining)) of \(Int(pool.capacityPercent))% left"
     }
@@ -647,47 +675,41 @@ enum HomeInterfaceFormatting {
     }
 
     static func poolShareDetail(_ pool: QuotaPool) -> String {
-        var parts: [String] = []
-        let counted = pool.countedAccountIDs.count
-        if pool.remainingPercent != nil, pool.capacityPercent > 0, counted > 0 {
-            parts.append("of \(counted) account\(counted == 1 ? "" : "s")")
-        }
-        if let unknown = poolUnknownText(pool) { parts.append(unknown) }
-        return parts.joined(separator: " · ")
+        poolUnknownText(pool) ?? ""
     }
 
     static func poolUnknownText(_ pool: QuotaPool) -> String? {
         let count = pool.unknownAccountIDs.count
         guard count > 0 else { return nil }
-        return "\(count) account\(count == 1 ? "" : "s") unknown"
+        return "\(count) not counted yet"
     }
 
     static func poolHelp(_ pool: QuotaPool, names: [UUID: String]) -> String {
         let label = poolLabel(pool)
-        var parts = ["\(label) remaining quota summed over accounts with a current reading: \(poolValue(pool))."]
+        var parts = ["\(label) room added up across accounts with a current reading: \(poolValue(pool))."]
         if !pool.countedAccountIDs.isEmpty {
             parts.append("Counted: \(pool.countedAccountIDs.compactMap { names[$0] }.joined(separator: ", ")).")
         }
         if !pool.unknownAccountIDs.isEmpty {
-            parts.append("Not counted because the reading is stale, failed, missing, or unmeasured: "
+            parts.append("Not counted because there is no current reading: "
                 + "\(pool.unknownAccountIDs.compactMap { names[$0] }.joined(separator: ", ")). Unknown is not zero.")
         }
         return parts.joined(separator: " ")
     }
 
-    static func nextResetText(_ reset: NextQuotaReset, names: [UUID: String], now: Date, calendar: Calendar,
+    static func nextResetText(_ reset: NextQuotaReset, names: [UUID: String], showsAccounts: Bool = true, now: Date, calendar: Calendar,
                               shareOf capacityPercent: Double? = nil) -> (value: String, detail: String, help: String) {
         switch reset {
         case .reset(let reset):
             let accounts = reset.accountIDs.count == 1 ? names[reset.accountIDs[0]] ?? "1 account" : "\(reset.accountIDs.count) accounts"
             let relative = relativeText(reset.resetsAt, now: now)
             let gain = percentText(capacityPercent.map { $0 > 0 ? reset.gainPercent / $0 * 100 : reset.gainPercent } ?? reset.gainPercent)
-            return (leadingSchedule(reset.resetsAt, now: now, calendar: calendar), "\(relative), adds \(gain) · \(accounts)",
+            return (leadingSchedule(reset.resetsAt, now: now, calendar: calendar), showsAccounts ? "Adds \(gain) back · \(accounts)" : "Adds \(gain) back",
                     "\(accounts) resets \(relative), \(InterfaceFormatting.exactDate(reset.resetsAt)), adding \(gain) to the weekly total.")
         case .nonePending:
-            return (noPendingResetText, "", "Every counted account has 100% of its weekly quota left.")
+            return (noPendingResetText, "", "Every account still has its whole week left.")
         case .unknown:
-            return ("Unknown", "", "No current weekly reading under 100% left reports when its quota comes back.")
+            return ("Unknown", "", "No current reading says when the next reset is.")
         }
     }
 
@@ -710,25 +732,25 @@ enum HomeInterfaceFormatting {
     }
 
     static func leadingSchedule(_ date: Date, now: Date, calendar: Calendar) -> String {
-        if calendar.isDate(date, inSameDayAs: now) { return "Today \(timeText(date, calendar: calendar))" }
+        if calendar.isDate(date, inSameDayAs: now) { return "Today at \(timeText(date, calendar: calendar))" }
         return scheduleText(date, now: now, calendar: calendar)
     }
 
     static func paceText(_ verdict: QuotaPace.Verdict) -> String {
         switch verdict {
-        case .ahead: "Ahead of pace"
-        case .onPace: "On pace"
-        case .under: "Under pace"
+        case .ahead: "Going fast"
+        case .onPace: "On track"
+        case .under: "Room to spare"
         }
     }
 
     static func paceSentence(_ pace: QuotaPace) -> String {
-        "\(paceText(pace.verdict)): \(percentText(100 - pace.usedPercent)) left with \(percentText(100 - pace.elapsedPercent)) of the window to go"
+        "\(paceText(pace.verdict)): \(percentText(100 - pace.usedPercent)) left with \(percentText(100 - pace.elapsedPercent)) of the time to go"
     }
 
     static func usableText(_ date: Date?, now: Date) -> String {
-        guard let date else { return "Usable time unknown" }
-        return "Usable in \(UsageFormatting.countdown(to: date, now: now))"
+        guard let date else { return "Ready time unknown" }
+        return "Ready again in \(UsageFormatting.countdown(to: date, now: now))"
     }
 
     static func remainingText(_ remaining: Double, tone: HomeReadingTone) -> String {
@@ -846,9 +868,9 @@ enum HomeInterfaceFormatting {
         func preface(_ window: UsageWindow) -> [String] { namesWindow ? [scopeLabel(window)] : [] }
         switch basis {
         case .unavailable:
-            return .message(quietEmpty(help: "The provider did not return this quota. Refresh the account to try again."))
+            return .message(quietEmpty(help: "There is no reading for this limit. Refresh the account to try again."))
         case .authentication where windows.isEmpty:
-            return .message(quietEmpty(help: "Sign-in required. Reconnect the account to read this quota."))
+            return .message(quietEmpty(help: "Sign-in required. Reconnect the account to see this limit."))
         case .absent:
             if windows.isEmpty { return .message(quietEmpty(help: noReadingHelp)) }
             if matching.isEmpty {
@@ -865,7 +887,7 @@ enum HomeInterfaceFormatting {
             })
         case .authentication, .current, .historical:
             if matching.isEmpty {
-                var line = message("Not supported", help: "This account does not report a quota for this column.")
+                var line = message("None reported", help: "This account has no limit of this kind.")
                 line.isQuiet = true
                 return .message(line)
             }
@@ -880,11 +902,11 @@ enum HomeInterfaceFormatting {
                     let spokenSchedule = schedule == nil || window.resetsAt == nil ? schedule : exact
                     return HomeReadingLine(preface: preface(window), primary: "Unknown", secondary: schedule, tertiary: nil, tone: .neutral,
                                            accessibilityLabel: "\(scope), unknown remaining\(spokenSchedule.map { ", \($0)" } ?? ""). Unknown is not zero.",
-                                           toolTip: "\(scope). Remaining quota is unknown. \(exact)", isQuiet: true)
+                                           toolTip: "\(scope). The amount left is unknown. \(exact)", isQuiet: true)
                 }
                 let fraction = min(1, max(0, remaining / 100))
                 if basis != .current {
-                    let reason = basis == .authentication ? "Sign-in required" : "Stale reading"
+                    let reason = basis == .authentication ? "Sign-in required" : "Out of date"
                     let spoken = "\(scope), Last known \(RemainingPercentText.format(remaining)) left. \(exact). \(reason)."
                     return HomeReadingLine(preface: preface(window) + ["Last known"], primary: "\(RemainingPercentText.format(remaining)) left",
                                            secondary: schedule, tertiary: nil, tone: .neutral,
@@ -896,7 +918,7 @@ enum HomeInterfaceFormatting {
                 let paceFraction = pace.map { min(1, max(0, 1 - $0.elapsedPercent / 100)) }
                 let spoken = "\(scope), \(remainingText(remaining, tone: lineTone)), \(exact)" + (pace.map { ". \(paceSentence($0))" } ?? "")
                 return HomeReadingLine(preface: preface(window), primary: "\(RemainingPercentText.format(remaining)) left", secondary: schedule,
-                                       tertiary: pace.map { paceText($0.verdict) },
+                                       tertiary: pace.flatMap { $0.verdict == .ahead ? paceText($0.verdict) : nil },
                                        tone: lineTone, accessibilityLabel: spoken, toolTip: spoken,
                                        remainingFraction: fraction, paceFraction: paceFraction, isStale: false)
             })
@@ -907,14 +929,14 @@ enum HomeInterfaceFormatting {
         let scope = scopeLabel(window)
         let reported = window.resetsAt.map { "Reported reset \(scheduleText($0, now: now, calendar: calendar))" }
         let exact = window.resetsAt.map { InterfaceFormatting.exactDate($0) } ?? unknownResetText
-        let help = "\(scope), inactive. \(exact). The provider marked this quota inactive."
-        return HomeReadingLine(primary: "\(scope) · Inactive", secondary: reported, tertiary: nil, tone: .neutral,
+        let help = "\(scope), not in use. \(exact). This limit does not count right now."
+        return HomeReadingLine(primary: "\(scope) · Not in use", secondary: reported, tertiary: nil, tone: .neutral,
                                accessibilityLabel: help, toolTip: help)
     }
 
     private static func earnedCell(_ account: UsageOverviewAccount, now: Date, calendar: Calendar) -> HomeMeterCell {
         let facts = earnedFacts(account, now: now, calendar: calendar)
-        if facts.unavailableReason == "Unavailable" {
+        if facts.unavailableReason == noReadingText {
             return .message(quietEmpty(help: facts.help))
         }
         if let reason = facts.unavailableReason {
@@ -945,23 +967,23 @@ enum HomeInterfaceFormatting {
         let credits = account.snapshot?.credits.filter { $0.unit == .resets } ?? []
         if credits.isEmpty, account.profile.provider == .claude {
             return EarnedFacts(unavailableReason: "Not read yet", isSupported: false,
-                               help: "Little Limits does not read Claude limit resets yet.")
+                               help: "Little Limits cannot read earned resets from Claude yet.")
         }
         if credits.isEmpty, account.profile.provider == .google {
-            return EarnedFacts(unavailableReason: "Not supported", isSupported: false,
-                               help: "Google Antigravity does not offer earned quota resets.")
+            return EarnedFacts(unavailableReason: "Not offered", isSupported: false,
+                               help: "Antigravity does not offer earned resets.")
         }
         switch basis {
         case .authentication:
-            return EarnedFacts(unavailableReason: "Unavailable", help: "Sign-in required. Reconnect the account to read earned resets.")
+            return EarnedFacts(unavailableReason: noReadingText, help: "Sign-in required. Reconnect the account to read earned resets.")
         case .unavailable:
-            return EarnedFacts(unavailableReason: "Unavailable", help: "The provider did not return earned resets.")
+            return EarnedFacts(unavailableReason: noReadingText, help: "The provider did not return earned resets.")
         case .absent, .historical, .current:
             break
         }
         if credits.isEmpty {
             if basis == .absent, (account.snapshot?.windows ?? []).isEmpty {
-                return EarnedFacts(unavailableReason: "Unavailable", help: noReadingHelp)
+                return EarnedFacts(unavailableReason: noReadingText, help: noReadingHelp)
             }
             return EarnedFacts(unavailableReason: "Unknown", help: "No earned reset count was reported. Unknown is not zero.")
         }
@@ -1007,7 +1029,7 @@ enum HomeInterfaceFormatting {
         }
         var help = "Earned resets: \(countText). Observed \(InterfaceFormatting.exactDate(observed))"
         if let expiryExact { help += ". \(expiryLabel ?? "Expiry") \(expiryExact)" }
-        if stale { help += ". Stale" }
+        if stale { help += ". Out of date" }
         if passedExpiry != nil { help += ". An earned reset expired after this reading. Refresh to check current availability." }
         help += ". Earned reset expiry is separate from usage window resets."
         return EarnedFacts(countText: countText, availableText: availableText, expiryText: expiryText, expiryLabel: expiryLabel,
@@ -1049,9 +1071,9 @@ enum HomeInterfaceFormatting {
         }
         let status = accountStatus(account, basis: basis, now: now)
         if windows.isEmpty {
-            let value = status ?? "Unavailable"
+            let value = status ?? "No reading right now"
             rows.append(HomeDetailContent.Row(label: "Usage", value: value, detail: nil, tone: .neutral,
-                                              toolTip: "No quota windows were reported. \(value). Unknown is not zero."))
+                                              toolTip: "No limits were reported. \(value). Unknown is not zero."))
         } else if let status {
             rows.append(HomeDetailContent.Row(label: "Status", value: status, detail: nil, tone: .neutral,
                                               toolTip: status))
@@ -1064,7 +1086,7 @@ enum HomeInterfaceFormatting {
             rows.append(HomeDetailContent.Row(label: "Earned resets", value: reason, detail: nil, tone: .neutral, toolTip: earned.help))
         } else {
             rows.append(HomeDetailContent.Row(label: "Earned resets", value: earned.countText ?? "Unknown",
-                                              detail: earned.staleReadTime.map { "Stale · last read \($0)" }, tone: .neutral,
+                                              detail: earned.staleReadTime.map { "Out of date · last read at \($0)" }, tone: .neutral,
                                               toolTip: earned.help))
             if let label = earned.expiryLabel {
                 rows.append(HomeDetailContent.Row(label: label, value: earned.expiryExact ?? earned.expiryText ?? "Expiry unavailable",
@@ -1075,9 +1097,9 @@ enum HomeInterfaceFormatting {
     }
 
     private static func detailValue(_ window: UsageWindow, basis: ReadingBasis, now: Date) -> String {
-        if window.isActive == false { return "Inactive" }
+        if window.isActive == false { return "Not in use" }
         switch basis {
-        case .unavailable: return "Unavailable"
+        case .unavailable: return "No reading right now"
         case .absent: return "Unknown"
         case .historical, .authentication:
             if let remaining = remainingPercent(window) { return "Last known \(RemainingPercentText.format(remaining)) left" }
@@ -1128,23 +1150,23 @@ enum HomeInterfaceFormatting {
     }
 
     private static func accountStatus(_ account: UsageOverviewAccount, basis: ReadingBasis, now: Date) -> String? {
-        if isKeychainPermissionNeeded(account) { return "Keychain access needed" }
+        if isKeychainPermissionNeeded(account) { return "Permission needed" }
         switch basis {
         case .authentication: return "Sign-in required"
-        case .unavailable: return "Unavailable"
+        case .unavailable: return "No reading right now"
         case .absent: return absentStatus(account)
         case .historical:
             if case .exhausted(let usableAt) = AccountUsability(snapshot: account.snapshot, now: now) {
-                return "\(staleText(account, now: now)) · \(usableText(usableAt, now: now))"
+                return "Out of date · \(usableText(usableAt, now: now))"
             }
-            return staleText(account, now: now)
+            return "Out of date"
         case .current:
             let active = account.snapshot?.currentWindows ?? []
             if case .exhausted(let usableAt) = AccountUsability(snapshot: account.snapshot, now: now) {
                 return usableText(usableAt, now: now)
             }
             if active.contains(where: { remainingPercent($0) == nil }) { return "Some usage unknown" }
-            if active.isEmpty { return "Inactive" }
+            if active.isEmpty { return "Not in use" }
             return nil
         }
     }
@@ -1161,17 +1183,17 @@ enum HomeInterfaceFormatting {
     }
 
     private static func absentStatus(_ account: UsageOverviewAccount) -> String {
-        (account.snapshot?.windows ?? []).isEmpty ? "Unavailable" : "Observation time unknown"
+        (account.snapshot?.windows ?? []).isEmpty ? "No reading yet" : "Observation time unknown"
     }
 
-    static let noReadingHelp = "No usage reading yet. Choose Refresh All to read usage."
+    static let noReadingHelp = "No reading yet. Choose Refresh All to check your usage."
 
     private static func updatedParts(_ account: UsageOverviewAccount, now: Date, basis: ReadingBasis) -> (primary: String, secondary: String?) {
         guard let observed = account.snapshot?.fetchedAt, observed <= now else { return ("", nil) }
         let time = timeText(observed)
         switch basis {
-        case .authentication, .unavailable: return (time, "Not refreshed")
-        case .historical: return (time, "Stale")
+        case .authentication, .unavailable: return (time, "Not updated")
+        case .historical: return (time, "Out of date")
         case .absent, .current: return (time, nil)
         }
     }
@@ -1180,11 +1202,6 @@ enum HomeInterfaceFormatting {
         guard let date = account.snapshot?.fetchedAt, date <= now else { return "Observation time unknown" }
         let prefix = readingBasis(account, now: now) == .current ? "Updated" : "Last read"
         return "\(prefix) \(InterfaceFormatting.exactDate(date))"
-    }
-
-    private static func staleText(_ account: UsageOverviewAccount, now: Date) -> String {
-        guard let date = account.snapshot?.fetchedAt, date <= now else { return "Stale" }
-        return "Stale · last read \(timeText(date))"
     }
 
     private static func updatedToolTip(_ account: UsageOverviewAccount, now: Date) -> String {
@@ -1251,20 +1268,19 @@ enum HomeInterfaceFormatting {
     }
 
     private static func resetText(_ date: Date, now: Date, calendar: Calendar) -> String {
-        guard date > now else { return "Reset passed" }
-        if calendar.isDate(date, inSameDayAs: now) { return "Today \(timeText(date, calendar: calendar))" }
-        return scheduleText(date, now: now, calendar: calendar)
+        guard date > now else { return "Reset time passed" }
+        return "Resets \(scheduleText(date, now: now, calendar: calendar, separator: " "))"
     }
 
-    static func scheduleText(_ date: Date, now: Date, calendar: Calendar) -> String {
+    static func scheduleText(_ date: Date, now: Date, calendar: Calendar, separator: String = " at ") -> String {
         let time = timeText(date, calendar: calendar)
-        if calendar.isDate(date, inSameDayAs: now) { return "today \(time)" }
+        if calendar.isDate(date, inSameDayAs: now) { return "today\(separator)\(time)" }
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? .max
-        if abs(days) < 7 { return "\(date.formatted(dateStyle(calendar).weekday(.abbreviated))) \(time)" }
+        if abs(days) < 7 { return "\(date.formatted(dateStyle(calendar).weekday(.abbreviated)))\(separator)\(time)" }
         let month = date.formatted(dateStyle(calendar).month(.abbreviated))
         let day = calendar.component(.day, from: date)
         if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-            return "\(month) \(day) \(time)"
+            return "\(month) \(day)\(separator)\(time)"
         }
         return "\(month) \(day), \(calendar.component(.year, from: date))"
     }
@@ -1272,7 +1288,8 @@ enum HomeInterfaceFormatting {
     private static func compactExpiry(_ date: Date, label: String, now: Date, calendar: Calendar) -> String {
         let month = date.formatted(.dateTime.month(.abbreviated))
         let day = calendar.component(.day, from: date)
-        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+        let days = calendar.dateComponents([.day], from: now, to: date).day ?? .max
+        if calendar.component(.year, from: date) == calendar.component(.year, from: now) || (0..<300).contains(days) {
             return "\(label) \(month) \(day)"
         }
         return "\(label) \(month) \(day), \(calendar.component(.year, from: date))"

@@ -55,8 +55,8 @@ final class AccountSidebarCellView: NSTableCellView {
     }
 
     private static let quotaFontReduction: CGFloat = 2
-    static let lineSpacing: CGFloat = 2
-    static let barExtraHeight: CGFloat = 8
+    static let lineSpacing: CGFloat = 3
+    static let barExtraHeight: CGFloat = 20
 
     private let icon = NSImageView()
     private let identity = NSTextField(labelWithString: "")
@@ -116,7 +116,7 @@ final class AccountSidebarCellView: NSTableCellView {
         lines.orientation = .vertical
         lines.alignment = .leading
         lines.spacing = Self.lineSpacing
-        lines.setCustomSpacing(3, after: quotaLine)
+        lines.setCustomSpacing(5, after: quotaLine)
         lines.detachesHiddenViews = true
         lines.translatesAutoresizingMaskIntoConstraints = false
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -126,14 +126,14 @@ final class AccountSidebarCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             icon.centerYAnchor.constraint(equalTo: identity.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
-            lines.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            icon.widthAnchor.constraint(equalToConstant: 18),
+            icon.heightAnchor.constraint(equalToConstant: 18),
+            lines.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 9),
             lines.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             lines.centerYAnchor.constraint(equalTo: centerYAnchor),
             titleLine.widthAnchor.constraint(equalTo: lines.widthAnchor),
             quotaBar.widthAnchor.constraint(equalTo: lines.widthAnchor),
-            quotaBar.heightAnchor.constraint(equalToConstant: 5)
+            quotaBar.heightAnchor.constraint(equalToConstant: 6)
         ])
     }
 
@@ -154,7 +154,7 @@ final class AccountSidebarCellView: NSTableCellView {
             indicator.isHidden = true
         }
         if let fraction = display.remainingFraction {
-            quotaBar.update(fraction: fraction, fillColor: display.barColor ?? BrandPalette.accentFill, barHeight: 3)
+            quotaBar.update(fraction: fraction, fillColor: display.barColor ?? BrandPalette.mint, barHeight: 6)
             quotaBar.isHidden = false
         } else {
             quotaBar.isHidden = true
@@ -165,7 +165,10 @@ final class AccountSidebarCellView: NSTableCellView {
     }
 
     override func layout() {
-        let font = Self.quotaFont(identitySize: identity.font?.pointSize ?? NSFont.systemFontSize)
+        let size = identity.font?.pointSize ?? NSFont.systemFontSize
+        let nameFont = BrandTypography.rounded(size: size)
+        if identity.font != nameFont { identity.font = nameFont }
+        let font = Self.quotaFont(identitySize: size)
         if quota.font != font { quota.font = font }
         super.layout()
     }
@@ -185,7 +188,7 @@ final class SidebarSectionHeaderCellView: NSTableCellView {
     init(title: String) {
         super.init(frame: .zero)
         let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.font = BrandTypography.rounded(size: 12)
         label.textColor = BrandPalette.secondaryLabel
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -207,7 +210,7 @@ final class HomeSidebarCellView: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         let image = NSImageView()
-        image.image = NSImage(systemSymbolName: "house", accessibilityDescription: nil)
+        image.image = NSImage(systemSymbolName: "house.fill", accessibilityDescription: nil)
         image.imageScaling = .scaleProportionallyDown
         image.contentTintColor = BrandPalette.label
         image.setAccessibilityElement(false)
@@ -231,7 +234,7 @@ final class HomeSidebarCellView: NSTableCellView {
             image.heightAnchor.constraint(equalToConstant: 16)
         ])
         setAccessibilityLabel("Home")
-        setAccessibilityHelp("Show the reset calendar and account usage.")
+        setAccessibilityHelp("See how much room you have left and when it resets.")
     }
 
     required init?(coder: NSCoder) { nil }
@@ -239,7 +242,7 @@ final class HomeSidebarCellView: NSTableCellView {
 
 @MainActor
 final class SidebarRowView: NSTableRowView {
-    static let selectionCornerRadius: CGFloat = 8
+    static let selectionCornerRadius: CGFloat = 12
     static let selectionInset: CGFloat = 10
 
     var isHoverable = true {
@@ -292,7 +295,7 @@ final class SidebarRowView: NSTableRowView {
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         guard isHoverable, isHovered, !isSelected else { return }
-        BrandPalette.fill.setFill()
+        BrandPalette.selectedContentBackground.withAlphaComponent(0.5).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: Self.selectionInset, dy: 0),
                      xRadius: Self.selectionCornerRadius,
                      yRadius: Self.selectionCornerRadius).fill()

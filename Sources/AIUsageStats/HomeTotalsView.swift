@@ -5,17 +5,18 @@ import UsageCore
 final class HomeTotalsView: NSView {
     var onSelectAccount: ((UUID) -> Void)?
 
-    private static let twoColumnThreshold: CGFloat = 820
+    private static let minimumCardWidth: CGFloat = 270
+    private static let cardSpacing: CGFloat = 16
 
     private var summaries: [HomeProviderSummary] = []
     private var rootStack: NSStackView?
-    private var isTwoColumn = false
+    private var columnCount = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Weekly totals")
+        setAccessibilityLabel("Room left this week")
         setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .vertical)
     }
@@ -23,25 +24,26 @@ final class HomeTotalsView: NSView {
     required init?(coder: NSCoder) { nil }
 
     func apply(_ summaries: [HomeProviderSummary]) {
-        let desiredTwoColumn = shouldUseTwoColumns(for: summaries, width: bounds.width)
-        guard summaries != self.summaries || desiredTwoColumn != isTwoColumn || rootStack == nil else { return }
+        let desiredCount = columns(for: summaries, width: bounds.width)
+        guard summaries != self.summaries || desiredCount != columnCount || rootStack == nil else { return }
         self.summaries = summaries
-        isTwoColumn = desiredTwoColumn
+        columnCount = desiredCount
         rebuild()
     }
 
     override func layout() {
         super.layout()
-        let desiredTwoColumn = shouldUseTwoColumns(for: summaries, width: bounds.width)
-        if desiredTwoColumn != isTwoColumn {
-            isTwoColumn = desiredTwoColumn
+        let desiredCount = columns(for: summaries, width: bounds.width)
+        if desiredCount != columnCount {
+            columnCount = desiredCount
             rebuild()
         }
     }
 
-    private func shouldUseTwoColumns(for summaries: [HomeProviderSummary], width: CGFloat) -> Bool {
-        guard summaries.count >= 2 else { return false }
-        return width <= 1 || width >= Self.twoColumnThreshold
+    private func columns(for summaries: [HomeProviderSummary], width: CGFloat) -> Int {
+        guard width > 1 else { return max(1, summaries.count) }
+        let fitting = Int((width + Self.cardSpacing) / (Self.minimumCardWidth + Self.cardSpacing))
+        return max(1, min(summaries.count, fitting))
     }
 
     private func rebuild() {
@@ -55,49 +57,24 @@ final class HomeTotalsView: NSView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 16
+        stack.spacing = Self.cardSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        if isTwoColumn {
-            var index = 0
-            while index < summaries.count {
-                if index > 0 {
-                    let divider = InterfaceControls.separator()
-                    stack.addArrangedSubview(divider)
-                    divider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-                }
-                let left = makeSectionView(summaries[index])
-                if index + 1 < summaries.count {
-                    let right = makeSectionView(summaries[index + 1])
-                    let verticalDivider = makeVerticalSeparator()
-                    let row = NSStackView(views: [left, verticalDivider, right])
-                    row.orientation = .horizontal
-                    row.alignment = .top
-                    row.spacing = 24
-                    row.translatesAutoresizingMaskIntoConstraints = false
-                    stack.addArrangedSubview(row)
-                    NSLayoutConstraint.activate([
-                        row.widthAnchor.constraint(equalTo: stack.widthAnchor),
-                        left.widthAnchor.constraint(equalTo: right.widthAnchor),
-                        verticalDivider.heightAnchor.constraint(equalTo: row.heightAnchor)
-                    ])
-                } else {
-                    stack.addArrangedSubview(left)
-                    left.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-                }
-                index += 2
+        for start in stride(from: 0, to: summaries.count, by: columnCount) {
+            let cards = summaries[start..<min(start + columnCount, summaries.count)].map { summary in
+                CardSurfaceView(content: ProviderSummarySectionView(summary: summary) { [weak self] id in
+                    self?.onSelectAccount?(id)
+                })
             }
-        } else {
-            for (index, summary) in summaries.enumerated() {
-                if index > 0 {
-                    let divider = InterfaceControls.separator()
-                    stack.addArrangedSubview(divider)
-                    divider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-                }
-                let section = makeSectionView(summary)
-                stack.addArrangedSubview(section)
-                section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            }
+            let row = NSStackView(views: cards)
+            row.orientation = .horizontal
+            row.alignment = .top
+            row.distribution = .fillEqually
+            row.spacing = Self.cardSpacing
+            row.translatesAutoresizingMaskIntoConstraints = false
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            for card in cards { card.heightAnchor.constraint(equalTo: row.heightAnchor).isActive = true }
         }
 
         addSubview(stack)
@@ -110,28 +87,12 @@ final class HomeTotalsView: NSView {
         rootStack = stack
         invalidateIntrinsicContentSize()
     }
-
-    private func makeSectionView(_ summary: HomeProviderSummary) -> NSView {
-        let section = ProviderSummarySectionView(summary: summary) { [weak self] id in
-            self?.onSelectAccount?(id)
-        }
-        return section
-    }
-
-    private func makeVerticalSeparator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .custom
-        box.borderWidth = 0
-        box.titlePosition = .noTitle
-        box.fillColor = BrandPalette.separator
-        box.translatesAutoresizingMaskIntoConstraints = false
-        box.widthAnchor.constraint(equalToConstant: 1).isActive = true
-        return box
-    }
 }
 
 @MainActor
 private final class ProviderSummarySectionView: NSView {
+    private static let labelWidth: CGFloat = 70
+
     private let onSelectAccount: (UUID) -> Void
 
     init(summary: HomeProviderSummary, onSelectAccount: @escaping (UUID) -> Void) {
@@ -144,89 +105,62 @@ private final class ProviderSummarySectionView: NSView {
     required init?(coder: NSCoder) { nil }
 
     private func build(_ summary: HomeProviderSummary) {
-        let column = NSStackView()
+        let header = makeHeader(summary)
+        let headline = makeHeadline(summary)
+        let status = makeStatus(summary)
+        var sections: [NSView] = [header, headline]
+        if !summary.segments.isEmpty { sections.append(makeBar(summary.segments, height: 12)) }
+        sections.append(status)
+        let divider = InterfaceControls.separator()
+        sections.append(divider)
+        if let useFirst = summary.useFirst { sections.append(makeUseFirstRow(useFirst)) }
+        sections.append(makeNextResetRow(summary))
+        if let forecastSummary = summary.forecastSummary {
+            sections.append(makeForecastRow(summary: forecastSummary, isAlert: summary.forecastIsAlert, toolTip: summary.forecastToolTip))
+        }
+        sections.append(contentsOf: summary.scopedLines.map(makeScopedRow))
+
+        let column = NSStackView(views: sections)
         column.orientation = .vertical
         column.alignment = .leading
-        column.spacing = 8
+        column.spacing = 10
+        column.setCustomSpacing(6, after: header)
+        column.setCustomSpacing(14, after: status)
+        column.setCustomSpacing(14, after: divider)
         column.translatesAutoresizingMaskIntoConstraints = false
-
-        let header = makeHeader(summary)
-        column.addArrangedSubview(header)
-        header.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-
-        let headline = makeHeadline(summary)
-        column.addArrangedSubview(headline)
-        headline.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-
-        let details = NSStackView()
-        details.orientation = .vertical
-        details.alignment = .leading
-        details.spacing = 5
-        details.translatesAutoresizingMaskIntoConstraints = false
-
-        if let useFirst = summary.useFirst {
-            let row = makeUseFirstRow(useFirst)
-            details.addArrangedSubview(row)
-            row.widthAnchor.constraint(lessThanOrEqualTo: details.widthAnchor).isActive = true
-        }
-
-        let resetRow = makeNextResetRow(summary)
-        details.addArrangedSubview(resetRow)
-        resetRow.widthAnchor.constraint(lessThanOrEqualTo: details.widthAnchor).isActive = true
-
-        if let forecastSummary = summary.forecastSummary {
-            let forecastRow = makeForecastRow(summary: forecastSummary, isAlert: summary.forecastIsAlert,
-                                              toolTip: summary.forecastToolTip)
-            details.addArrangedSubview(forecastRow)
-            forecastRow.widthAnchor.constraint(lessThanOrEqualTo: details.widthAnchor).isActive = true
-        }
-
-        for scoped in summary.scopedLines {
-            let scopedRow = makeScopedRow(scoped)
-            details.addArrangedSubview(scopedRow)
-            scopedRow.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
-        }
-
-        column.addArrangedSubview(details)
-        details.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-
         addSubview(column)
         NSLayoutConstraint.activate([
             column.leadingAnchor.constraint(equalTo: leadingAnchor),
             column.trailingAnchor.constraint(equalTo: trailingAnchor),
             column.topAnchor.constraint(equalTo: topAnchor),
-            column.bottomAnchor.constraint(equalTo: bottomAnchor)
+            column.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
         ])
+        for section in sections { section.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
+        let fit = column.bottomAnchor.constraint(equalTo: bottomAnchor)
+        fit.priority = .init(60)
+        fit.isActive = true
     }
 
     private func makeHeader(_ summary: HomeProviderSummary) -> NSView {
-        var leading: [NSView] = []
+        var views: [NSView] = []
         if let image = ProviderIcons.images[summary.provider] {
             let icon = HomePassImageView(image: image)
             icon.contentTintColor = BrandPalette.label
             icon.setAccessibilityElement(false)
             icon.translatesAutoresizingMaskIntoConstraints = false
-            icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
-            icon.heightAnchor.constraint(equalToConstant: 16).isActive = true
-            leading.append(icon)
+            icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 18).isActive = true
+            views.append(icon)
         }
-        let title = HomeText.label(summary.provider.title, size: 14, weight: .semibold)
+        let title = HomeText.label(summary.provider.title, size: 15, weight: .semibold)
         title.setContentHuggingPriority(.required, for: .horizontal)
-        leading.append(title)
-
-        let leftStack = NSStackView(views: leading)
-        leftStack.orientation = .horizontal
-        leftStack.alignment = .centerY
-        leftStack.spacing = 6
-
-        let count = HomeText.label(summary.accountCountText, size: 12, color: BrandPalette.secondaryLabel)
-        count.setContentHuggingPriority(.required, for: .horizontal)
-        count.setContentCompressionResistancePriority(.required, for: .horizontal)
-
+        title.setContentCompressionResistancePriority(.required, for: .horizontal)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView(views: [leftStack, spacer, count])
+        let count = HomeText.label(summary.accountCountText, size: 12, color: BrandPalette.secondaryLabel)
+        count.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        views.append(contentsOf: [title, spacer, count])
+        let row = NSStackView(views: views)
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
@@ -234,188 +168,145 @@ private final class ProviderSummarySectionView: NSView {
     }
 
     private func makeHeadline(_ summary: HomeProviderSummary) -> NSView {
-        let value = HomeText.label(summary.headlineValue, size: 22, weight: .semibold, digits: true)
+        let size: CGFloat = summary.segments.isEmpty ? 20 : 34
+        let value = HomeText.label(summary.headlineValue, size: size, weight: .bold, digits: true)
         value.setContentHuggingPriority(.required, for: .horizontal)
-        value.setContentCompressionResistancePriority(.required, for: .horizontal)
+        value.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         value.setAccessibilityLabel(summary.headlineAccessibilityLabel)
-        value.toolTip = summary.headlineToolTip
 
         let detail = HomeText.label(summary.headlineDetail, size: 12, digits: true, color: BrandPalette.secondaryLabel)
         detail.setAccessibilityElement(false)
-        detail.toolTip = summary.headlineToolTip
-        detail.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let textStack = NSStackView(views: summary.headlineDetail.isEmpty ? [value] : [value, detail])
-        textStack.orientation = .horizontal
-        textStack.alignment = .firstBaseline
-        textStack.spacing = 6
+        let row = NSStackView(views: summary.headlineDetail.isEmpty ? [value] : [value, detail])
+        row.orientation = .horizontal
+        row.alignment = .firstBaseline
+        row.spacing = 8
+        row.toolTip = summary.headlineToolTip
+        return row
+    }
 
-        guard !summary.segments.isEmpty else { return textStack }
-
+    private func makeBar(_ segments: [HomeProviderSummary.Segment], height: CGFloat) -> SegmentedQuotaBarView {
         let bar = SegmentedQuotaBarView()
-        bar.update(segments: summary.segments.map { segment in
+        bar.update(segments: segments.map { segment in
             SegmentedQuotaBarView.Segment(
                 weight: 1,
                 fillFraction: segment.remainingFraction,
                 color: BrandPalette.quotaFillColor(for: segment.tone, isStale: segment.isStale),
                 tooltip: segment.toolTip)
-        }, barHeight: 7)
+        }, barHeight: height)
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.setContentHuggingPriority(.defaultLow, for: .horizontal)
         bar.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let minWidth = bar.widthAnchor.constraint(greaterThanOrEqualToConstant: 96)
-        minWidth.priority = .defaultHigh
-        minWidth.isActive = true
-
-        let row = NSStackView(views: [textStack, bar])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 12
-        return row
+        return bar
     }
 
-    private func makeUseFirstRow(_ useFirst: HomeProviderSummary.UseFirstSummary) -> NSView {
+    private func makeStatus(_ summary: HomeProviderSummary) -> NSView {
+        let color = summary.status.isUnknown ? BrandPalette.secondaryLabel
+            : summary.status.tone == .neutral ? BrandPalette.success : summary.status.tone.symbolColor
         var views: [NSView] = []
-        let symbolName = useFirst.isNoneUsable ? "exclamationmark.octagon.fill" : "arrow.right.circle.fill"
-        let symbolColor = useFirst.isNoneUsable ? BrandPalette.destructive : BrandPalette.markBlue
-        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)) {
+        if let image = NSImage(systemSymbolName: summary.status.symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)) {
             let icon = HomePassImageView(image: image)
-            icon.contentTintColor = symbolColor
+            icon.contentTintColor = color
             icon.setAccessibilityElement(false)
             icon.setContentHuggingPriority(.required, for: .horizontal)
             icon.setContentCompressionResistancePriority(.required, for: .horizontal)
             views.append(icon)
         }
-
-        let label = HomeText.label("Use first", size: 12, weight: .medium, color: BrandPalette.secondaryLabel)
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        label.setAccessibilityElement(false)
-        views.append(label)
-
-        if !useFirst.isNoneUsable, let accountID = useFirst.accountID {
-            let button = HomeAccountLinkButton(title: useFirst.accountName, size: 12, weight: .semibold, color: BrandPalette.markBlue)
-            button.onClick = { [onSelectAccount] in onSelectAccount(accountID) }
-            button.toolTip = useFirst.toolTip
-            button.setAccessibilityLabel("Open \(useFirst.accountName)")
-            button.setAccessibilityHelp(useFirst.toolTip)
-            views.append(button)
-        } else {
-            let name = HomeText.label(useFirst.accountName, size: 12, weight: .semibold,
-                                      color: useFirst.isNoneUsable ? BrandPalette.destructive : BrandPalette.label)
-            name.setContentHuggingPriority(.required, for: .horizontal)
-            name.setContentCompressionResistancePriority(.required, for: .horizontal)
-            name.setAccessibilityElement(false)
-            views.append(name)
-        }
-
-        if !useFirst.context.isEmpty {
-            let context = HomeText.label(useFirst.context, size: 12, digits: true, color: BrandPalette.secondaryLabel)
-            context.setAccessibilityElement(false)
-            views.append(context)
-        }
-
+        let text = wrappingLabel(summary.status.text, size: 13, weight: .semibold, color: color)
+        text.setAccessibilityLabel("\(summary.provider.title): \(summary.status.text)")
+        views.append(text)
         let row = NSStackView(views: views)
         row.orientation = .horizontal
-        row.alignment = .centerY
+        row.alignment = .firstBaseline
         row.spacing = 6
-        if views.count >= 2 { row.setCustomSpacing(4, after: views[0]) }
-        row.toolTip = useFirst.toolTip
+        return row
+    }
+
+    private func makeUseFirstRow(_ useFirst: HomeProviderSummary.UseFirstSummary) -> NSView {
+        let primary: NSView
+        if let accountID = useFirst.accountID, !useFirst.isNoneUsable {
+            let button = HomeAccountLinkButton(title: useFirst.accountName, size: 13, weight: .semibold, color: BrandPalette.markBlue)
+            button.onClick = { [onSelectAccount] in onSelectAccount(accountID) }
+            button.setAccessibilityLabel("Open \(useFirst.accountName)")
+            button.setAccessibilityHelp(useFirst.toolTip)
+            button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            primary = button
+        } else {
+            primary = wrappingLabel(useFirst.accountName, size: 13, weight: .semibold, color: BrandPalette.label)
+        }
+        let row = detailRow(label: useFirst.label, primary: primary, detail: useFirst.context, toolTip: useFirst.toolTip)
         row.setAccessibilityElement(useFirst.accountID == nil)
         row.setAccessibilityLabel(useFirst.accessibilityLabel)
         return row
     }
 
     private func makeNextResetRow(_ summary: HomeProviderSummary) -> NSView {
-        let label = HomeText.label("Next reset", size: 12, color: BrandPalette.secondaryLabel)
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        label.setAccessibilityElement(false)
-
-        let value = HomeText.label(summary.nextResetValue, size: 12, weight: .semibold, digits: true)
-        value.setContentHuggingPriority(.required, for: .horizontal)
-        value.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let value = wrappingLabel(summary.nextResetValue, size: 13, weight: .semibold, color: BrandPalette.label)
         value.setAccessibilityLabel("\(summary.provider.title) next weekly reset, \(summary.nextResetValue), \(summary.nextResetHelp)")
-
-        var views: [NSView] = [label, value]
-        if !summary.nextResetDetail.isEmpty {
-            let detail = HomeText.label(summary.nextResetDetail, size: 12, digits: true, color: BrandPalette.secondaryLabel)
-            detail.setAccessibilityElement(false)
-            views.append(detail)
-        }
-
-        let row = NSStackView(views: views)
-        row.orientation = .horizontal
-        row.alignment = .firstBaseline
-        row.spacing = 6
-        row.toolTip = summary.nextResetHelp
-        return row
+        return detailRow(label: "Next reset", primary: value, detail: summary.nextResetDetail, toolTip: summary.nextResetHelp)
     }
 
     private func makeForecastRow(summary: String, isAlert: Bool, toolTip: String?) -> NSView {
-        let label = HomeText.label("Forecast", size: 12, color: BrandPalette.secondaryLabel)
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        label.setAccessibilityElement(false)
-
-        var views: [NSView] = [label]
-        if isAlert, let symbol = HomeText.stateSymbol(.critical, size: 11) {
-            views.append(symbol)
-        }
-        let text = HomeText.label(summary, size: 12, weight: isAlert ? .semibold : .regular, digits: true,
-                                  color: isAlert ? BrandPalette.destructive : BrandPalette.label)
-        views.append(text)
-
-        let row = NSStackView(views: views)
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 6
-        row.toolTip = toolTip
-        return row
+        let value = wrappingLabel(summary, size: 13, weight: isAlert ? .semibold : .regular,
+                                  color: isAlert ? BrandPalette.warning : BrandPalette.label)
+        return detailRow(label: "Forecast", primary: value, detail: "", toolTip: toolTip)
     }
 
     private func makeScopedRow(_ line: HomeProviderSummary.ScopedLine) -> NSView {
         let label = HomeText.label(line.label, size: 12, color: BrandPalette.secondaryLabel)
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.setAccessibilityElement(false)
-
-        let value = HomeText.label(line.value, size: 12, weight: .semibold, digits: true)
+        let value = HomeText.label(line.value, size: 13, weight: .semibold, digits: true)
         value.setContentHuggingPriority(.required, for: .horizontal)
         value.setContentCompressionResistancePriority(.required, for: .horizontal)
         value.setAccessibilityLabel(line.accessibilityLabel)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let titles = NSStackView(views: [label, spacer, value])
+        titles.orientation = .horizontal
+        titles.alignment = .firstBaseline
+        titles.spacing = 6
+        let views: [NSView] = line.segments.isEmpty ? [titles] : [titles, makeBar(line.segments, height: 6)]
+        let column = NSStackView(views: views)
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 4
+        for view in views { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
+        column.toolTip = line.toolTip
+        return column
+    }
 
-        var views: [NSView] = [label, value]
-        if !line.detail.isEmpty {
-            let detail = HomeText.label(line.detail, size: 12, digits: true, color: BrandPalette.secondaryLabel)
-            detail.setAccessibilityElement(false)
-            views.append(detail)
+    private func detailRow(label: String, primary: NSView, detail: String, toolTip: String?) -> NSStackView {
+        let labelField = HomeText.label(label, size: 12, color: BrandPalette.secondaryLabel)
+        labelField.setAccessibilityElement(false)
+        labelField.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
+        var values = [primary]
+        if !detail.isEmpty {
+            let detailField = wrappingLabel(detail, size: 12, weight: .regular, color: BrandPalette.secondaryLabel)
+            detailField.setAccessibilityElement(false)
+            values.append(detailField)
         }
-        if !line.segments.isEmpty {
-            let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            views.append(spacer)
-            let bar = SegmentedQuotaBarView()
-            bar.update(segments: line.segments.map { segment in
-                SegmentedQuotaBarView.Segment(
-                    weight: 1,
-                    fillFraction: segment.remainingFraction,
-                    color: BrandPalette.quotaFillColor(for: segment.tone, isStale: segment.isStale),
-                    tooltip: segment.toolTip)
-            }, barHeight: 4)
-            bar.translatesAutoresizingMaskIntoConstraints = false
-            bar.widthAnchor.constraint(equalToConstant: 72).isActive = true
-            views.append(bar)
-        }
-
-        let row = NSStackView(views: views)
+        let column = NSStackView(views: values)
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 2
+        for value in values { value.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor).isActive = true }
+        let row = NSStackView(views: [labelField, column])
         row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 6
-        row.toolTip = line.toolTip
+        row.alignment = .firstBaseline
+        row.spacing = 8
+        row.toolTip = toolTip
         return row
+    }
+
+    private func wrappingLabel(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSTextField {
+        let field = InterfaceControls.label(text, size: size, weight: weight)
+        field.font = BrandTypography.text(size: size, weight: weight, digits: true)
+        field.textColor = color
+        field.isSelectable = false
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
     }
 }
 
@@ -430,7 +321,7 @@ final class HomeAccountLinkButton: NSButton {
 
     init(title: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
         self.baseTitle = title
-        self.baseFont = .systemFont(ofSize: size, weight: weight)
+        self.baseFont = BrandTypography.text(size: size, weight: weight)
         self.baseColor = color
         super.init(frame: .zero)
         isBordered = false

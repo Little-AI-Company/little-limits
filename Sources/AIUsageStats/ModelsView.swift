@@ -15,15 +15,15 @@ struct ModelsDisplayReport: Sendable, Equatable {
 
         var title: String {
             switch self {
-            case .responses: "Responses"
-            case .outputTokens: "Output tokens"
-            case .shellCommands: "Shell commands"
+            case .responses: "Answers"
+            case .outputTokens: "Amount written"
+            case .shellCommands: "Commands run"
             }
         }
 
         var unitLabel: String {
             switch self {
-            case .responses: "responses"
+            case .responses: "answers"
             case .outputTokens: "tokens"
             case .shellCommands: "commands"
             }
@@ -180,9 +180,24 @@ struct ModelsDisplayReport: Sendable, Equatable {
         let accessibilityValue: String
     }
 
+    enum SubsectionTheme: Sendable, Equatable {
+        case thinking
+        case commands
+        case scripts
+
+        var color: NSColor {
+            switch self {
+            case .thinking: BrandPalette.sky
+            case .commands: BrandPalette.mint
+            case .scripts: BrandPalette.lavender
+            }
+        }
+    }
+
     struct MetricSubsectionData: Sendable, Equatable, Identifiable {
         let id: String
         let title: String
+        let theme: SubsectionTheme
         let blocks: [MetricBlockData]
         let topPrograms: [TopProgramRow]
         let purposeRows: [PurposeRow]
@@ -217,7 +232,7 @@ struct ModelsDisplayReport: Sendable, Equatable {
 
         let totalResponses = trends?.summary.responses ?? filteredModels.reduce(0) { $0 + $1.responseCount }
         responseCountText = totalResponses > 0
-            ? "\(totalResponses.formatted()) response\(totalResponses == 1 ? "" : "s")"
+            ? "\(totalResponses.formatted()) answer\(totalResponses == 1 ? "" : "s")"
             : nil
 
         if let trends, trends.summary.responses > 0 || trends.summary.shellCommands > 0 {
@@ -231,7 +246,7 @@ struct ModelsDisplayReport: Sendable, Equatable {
             guard !models.isEmpty else { return nil }
             let formattedNames = models.map { model -> (short: String, full: String) in
                 let short = InterfaceFormatting.modelDisplayName(model.model)
-                let full = model.isSmallSample ? "\(short) (under \(reliableText))" : short
+                let full = model.isSmallSample ? "\(short) (rough guide)" : short
                 return (short, full)
             }
 
@@ -244,7 +259,7 @@ struct ModelsDisplayReport: Sendable, Equatable {
                 let thinking = model.thinkingTokens.value.map { MetricDefinition.percent($0) } ?? "No data"
                 let parallel = model.parallelToolCallResponses.value.map { MetricDefinition.percent($0) } ?? "No data"
                 let cmdSuccess = model.shellCommandSuccess.value.map { MetricDefinition.percent($0) } ?? "No data"
-                let spoken = "\(requests) requests, speed \(speed) tok/s, \(steps) steps per turn, thinking \(thinking), parallel tools \(parallel), command success \(cmdSuccess)"
+                let spoken = "\(requests) answers, writing speed \(speed) tokens a second, \(steps) steps before replying, thinking \(thinking), several things at once \(parallel), commands that work \(cmdSuccess)"
                 return SummaryTableRow(
                     id: model.id,
                     displayName: names.full,
@@ -269,7 +284,7 @@ struct ModelsDisplayReport: Sendable, Equatable {
                         let fraction = reading.map { metric.isShare ? $0.value : largest > 0 ? $0.value / largest : 0 }
                         var parts = [reading.map { [$0.text, $0.spokenDetail].filter { !$0.isEmpty }.joined(separator: ", ") } ?? metric.emptyText]
                         if model.isSmallSample {
-                            parts.append("Fewer than \(reliableText) requests, noisy")
+                            parts.append("Fewer than \(reliableText) answers, so this can still change a lot")
                         }
                         let summary = parts.joined(separator: ". ")
                         return MetricRow(
@@ -324,11 +339,11 @@ struct ModelsDisplayReport: Sendable, Equatable {
                     var parts = zip(PurposeStyle.all, shares).map { entry, share in "\(entry.title) \(share)" }
                     parts.append("\(total.formatted()) scripts")
                     if model.isSmallSample {
-                        parts.append("Fewer than \(reliableText) requests, noisy")
+                        parts.append("Fewer than \(reliableText) answers, so this can still change a lot")
                     }
                     summary = parts.joined(separator: ", ")
                 } else {
-                    summary = "No inline Python"
+                    summary = "No quick Python scripts"
                 }
                 return PurposeRow(
                     id: model.id,
@@ -344,19 +359,22 @@ struct ModelsDisplayReport: Sendable, Equatable {
             let subsections = [
                 MetricSubsectionData(
                     id: "\(provider.rawValue)-speed",
-                    title: "Speed & Reasoning",
+                    title: "Speed and Thinking",
+                    theme: .thinking,
                     blocks: buildBlocks(MetricDefinition.speedAndReasoning(for: provider)),
                     topPrograms: [],
                     purposeRows: []),
                 MetricSubsectionData(
                     id: "\(provider.rawValue)-shell",
-                    title: "Shell & Git Habits",
+                    title: "Commands on Your Mac",
+                    theme: .commands,
                     blocks: buildBlocks(MetricDefinition.shellAndGit(for: provider)),
                     topPrograms: topProgramRows,
                     purposeRows: []),
                 MetricSubsectionData(
                     id: "\(provider.rawValue)-inline",
-                    title: "Inline Scripts",
+                    title: "Quick Scripts",
+                    theme: .scripts,
                     blocks: buildBlocks(MetricDefinition.inlineScripts(for: provider)),
                     topPrograms: [],
                     purposeRows: purposeRows)
@@ -380,10 +398,9 @@ struct ModelsDisplayReport: Sendable, Equatable {
             if prior > 0 {
                 let delta = Double(summary.responses - prior) / Double(prior)
                 let rounded = Int((delta * 100).rounded())
-                let sign = rounded > 0 ? "+" : ""
-                responsesSecondary = "\(sign)\(rounded)% vs prior \(label)"
+                responsesSecondary = rounded == 0 ? "Same as before" : "\(abs(rounded))% \(rounded > 0 ? "more" : "fewer") than before"
             } else if summary.responses > 0 {
-                responsesSecondary = "New vs prior \(label)"
+                responsesSecondary = "None in the \(label) before"
             }
         }
 
@@ -391,7 +408,7 @@ struct ModelsDisplayReport: Sendable, Equatable {
             ? summary.outputTokens.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))
             : "0"
         let thinkingSecondary: String? = if summary.outputTokens > 0 {
-            "\((Double(summary.thinkingTokens) / Double(summary.outputTokens)).formatted(.percent.precision(.fractionLength(0)))) thinking"
+            "\((Double(summary.thinkingTokens) / Double(summary.outputTokens)).formatted(.percent.precision(.fractionLength(0)))) of it thinking"
         } else {
             nil
         }
@@ -401,7 +418,7 @@ struct ModelsDisplayReport: Sendable, Equatable {
 
         let shellPrimary = summary.shellCommands.formatted()
         let shellSecondary: String? = if summary.knownSuccessShellCommands > 0 {
-            "\((Double(summary.succeededShellCommands) / Double(summary.knownSuccessShellCommands)).formatted(.percent.precision(.fractionLength(1)))) succeeded"
+            "\((Double(summary.succeededShellCommands) / Double(summary.knownSuccessShellCommands)).formatted(.percent.precision(.fractionLength(1)))) worked"
         } else {
             nil
         }
@@ -409,28 +426,28 @@ struct ModelsDisplayReport: Sendable, Equatable {
         let kpis = [
             ActivityKPI(
                 id: "responses",
-                title: "Responses",
+                title: "Answers",
                 primary: summary.responses.formatted(),
                 secondary: responsesSecondary,
-                accessibilityText: "Responses \(summary.responses.formatted())\(responsesSecondary.map { ", \($0)" } ?? "")"),
+                accessibilityText: "Answers \(summary.responses.formatted())\(responsesSecondary.map { ", \($0)" } ?? "")"),
             ActivityKPI(
                 id: "output",
-                title: "Output tokens",
-                primary: outputFormatted,
+                title: "Amount written",
+                primary: "\(outputFormatted) tokens",
                 secondary: thinkingSecondary,
-                accessibilityText: "Output tokens \(outputFormatted)\(thinkingSecondary.map { ", \($0)" } ?? "")"),
+                accessibilityText: "Amount written \(outputFormatted) tokens\(thinkingSecondary.map { ", \($0)" } ?? "")"),
             ActivityKPI(
                 id: "active",
-                title: "Active days & Sessions",
+                title: "Days you used AI",
                 primary: activeDaysPrimary,
                 secondary: sessionsSecondary,
                 accessibilityText: "\(activeDaysPrimary), \(sessionsSecondary)"),
             ActivityKPI(
                 id: "shell",
-                title: "Shell commands",
+                title: "Commands run",
                 primary: shellPrimary,
                 secondary: shellSecondary,
-                accessibilityText: "Shell commands \(shellPrimary)\(shellSecondary.map { ", \($0)" } ?? "")")
+                accessibilityText: "Commands run \(shellPrimary)\(shellSecondary.map { ", \($0)" } ?? "")")
         ]
 
         var totalsByModel: [String: Int] = [:]
@@ -560,13 +577,13 @@ struct ModelsView: View {
         case .loading:
             VStack(spacing: 16) {
                 GaugeCharacterLoadingView().frame(width: 128, height: 128)
-                Text("Reading model history…")
+                Text("Gathering your history…")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .unavailable(text):
             message(text)
         case let .loaded(report) where report.isEmpty:
-            message("No model history in this range. Try a wider time range, or wait for Claude Code or Codex logs to be read.")
+            message("Nothing here yet. Try a longer time range, or come back after you have used Claude Code, Codex, or Antigravity.")
         case let .loaded(report):
             ModelsReportView(report: report)
         }
@@ -595,14 +612,11 @@ private struct ModelsReportView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 20) {
                 if let activity = report.activity {
                     ActivityAndRhythmSection(activity: activity)
                 }
-                ForEach(Array(report.sections.enumerated()), id: \.element.id) { index, section in
-                    if index > 0 || report.activity != nil {
-                        HairlineDivider()
-                    }
+                ForEach(report.sections) { section in
                     ProviderSection(section: section)
                 }
             }
@@ -630,18 +644,18 @@ private struct ActivityAndRhythmSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Activity & Rhythm")
-                .font(.title3.weight(.semibold))
+            Text("Your Activity")
+                .font(.system(size: 20, weight: .bold, design: .rounded))
                 .accessibilityAddTraits(.isHeader)
 
             kpiStrip
 
             if activity.hasDailyData {
-                dailyMixBlock
+                dailyMixBlock.warmCard()
             }
 
             if activity.hasHourlyData {
-                hourlyRhythmBlock
+                hourlyRhythmBlock.warmCard()
             }
         }
         .onChange(of: activity) { _, _ in
@@ -651,30 +665,25 @@ private struct ActivityAndRhythmSection: View {
     }
 
     private var kpiStrip: some View {
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(activity.kpis.enumerated()), id: \.element.id) { index, kpi in
-                if index > 0 {
-                    Rectangle()
-                        .fill(Color(nsColor: BrandPalette.separator))
-                        .frame(width: 1)
-                        .padding(.vertical, 2)
-                        .padding(.trailing, 20)
-                }
-                VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 14) {
+            ForEach(activity.kpis) { kpi in
+                VStack(alignment: .leading, spacing: 4) {
                     Text(kpi.title)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.brandSecondaryLabel)
-                    Text(kpi.primary)
-                        .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
                         .foregroundStyle(Color.brandLabel)
-                    if let secondary = kpi.secondary {
-                        Text(secondary)
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(Color.brandSecondaryLabel)
-                    }
+                    Text(kpi.primary)
+                        .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Color.brandLabel)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(kpi.secondary ?? " ")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Color.brandSecondaryLabel)
+                        .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, index < activity.kpis.count - 1 ? 12 : 0)
+                .warmCard(padding: 16)
+                .help(kpi.accessibilityText)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(kpi.accessibilityText)
             }
@@ -682,13 +691,13 @@ private struct ActivityAndRhythmSection: View {
     }
 
     private var dailyMixBlock: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 12) {
-                Text("Daily Activity & Model Mix")
-                    .font(.headline)
+                Text("Day by Day")
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                Picker("Metric", selection: $selectedMetric) {
+                Picker("Show", selection: $selectedMetric) {
                     ForEach(ModelsDisplayReport.ActivityMetric.allCases) { metric in
                         Text(metric.title).tag(metric)
                     }
@@ -697,7 +706,7 @@ private struct ActivityAndRhythmSection: View {
                 .pickerStyle(.segmented)
                 .controlSize(.small)
                 .fixedSize()
-                .accessibilityLabel("Activity chart metric")
+                .accessibilityLabel("What the chart shows")
             }
 
             dailyReadoutOrLegend
@@ -708,7 +717,7 @@ private struct ActivityAndRhythmSection: View {
                         x: .value("Day", slice.date, unit: .day),
                         y: .value(selectedMetric.title, slice.value(for: selectedMetric)))
                     .foregroundStyle(by: .value("Model", slice.seriesName))
-                    .cornerRadius(1.5)
+                    .cornerRadius(4)
                 }
                 if let hovered = hoveredDay {
                     RuleMark(x: .value("Hovered day", hovered.date, unit: .day))
@@ -787,13 +796,13 @@ private struct ActivityAndRhythmSection: View {
                     .map { "\($0.name) \(Self.formattedMetricValue($0.value(for: selectedMetric), metric: selectedMetric))" }
                     .joined(separator: ", ")
                 Text(hovered.date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(Color.brandLabel)
                 Text("·")
                     .font(.system(size: 11))
                     .foregroundStyle(Color(nsColor: BrandPalette.tertiaryLabel))
                 Text("\(Self.formattedMetricValue(total, metric: selectedMetric)) \(selectedMetric.unitLabel)")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(Color.brandLabel)
                 if !topBreakdown.isEmpty {
                     Text("·")
@@ -808,7 +817,7 @@ private struct ActivityAndRhythmSection: View {
             } else {
                 ForEach(activity.legend) { entry in
                     HStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 1.5)
+                        Circle()
                             .fill(Self.seriesColor(for: entry.colorIndex))
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
@@ -827,10 +836,10 @@ private struct ActivityAndRhythmSection: View {
     private var hourlyRhythmBlock: some View {
         let totalForMetric = activity.hourlyBars.reduce(0) { $0 + $1.value(for: selectedMetric) }
         let peakBar = activity.hourlyBars.max { $0.value(for: selectedMetric) < $1.value(for: selectedMetric) }
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("Usage by Hour of Day")
-                    .font(.headline)
+                Text("Time of Day")
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 hourlyReadout(total: totalForMetric, peak: peakBar)
@@ -842,15 +851,15 @@ private struct ActivityAndRhythmSection: View {
                     let end = Double(bar.hour) + 0.34
                     let count = bar.value(for: selectedMetric)
                     let fill = hoveredHour == bar.hour
-                        ? Color(nsColor: BrandPalette.markBlue)
-                        : Color(nsColor: BrandPalette.accentFill)
+                        ? Color(nsColor: BrandPalette.lavender)
+                        : Color(nsColor: BrandPalette.sky)
                     RectangleMark(
                         xStart: .value("Hour start", start),
                         xEnd: .value("Hour end", end),
                         yStart: .value("Zero", 0),
                         yEnd: .value(selectedMetric.title, count))
                     .foregroundStyle(fill)
-                    .cornerRadius(2)
+                    .cornerRadius(5)
                 }
             }
             .chartXScale(domain: -0.5...23.5)
@@ -922,12 +931,12 @@ private struct ActivityAndRhythmSection: View {
                 .foregroundStyle(Color.brandLabel)
                 .lineLimit(1)
         } else if let peak, peak.value(for: selectedMetric) > 0 {
-            Text("Local time · Peak \(peak.label)")
+            Text("Busiest around \(peak.label)")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.brandSecondaryLabel)
                 .lineLimit(1)
         } else {
-            Text("Local time")
+            Text("In your local time")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.brandSecondaryLabel)
                 .lineLimit(1)
@@ -942,11 +951,11 @@ private struct ActivityAndRhythmSection: View {
 
     private static func seriesColor(for index: Int) -> Color {
         switch index {
-        case 0: Color(nsColor: BrandPalette.accentFill)
-        case 1: Color(nsColor: BrandPalette.markBlue)
-        case 2: Color(nsColor: BrandPalette.honey)
-        case 3: Color(nsColor: BrandPalette.success)
-        case 4: Color(nsColor: BrandPalette.secondaryLabel)
+        case 0: Color(nsColor: BrandPalette.honey)
+        case 1: Color(nsColor: BrandPalette.sky)
+        case 2: Color(nsColor: BrandPalette.coral)
+        case 3: Color(nsColor: BrandPalette.mint)
+        case 4: Color(nsColor: BrandPalette.lavender)
         default: Color(nsColor: BrandPalette.tertiaryLabel)
         }
     }
@@ -968,48 +977,41 @@ private struct ActivityAndRhythmSection: View {
 
 private struct ProviderSection: View {
     let section: ModelsDisplayReport.ProviderSectionData
+    @State private var showsDetails = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 if let icon = providerIcon(for: section.provider) {
                     Image(nsImage: icon)
                         .renderingMode(.template)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 16, height: 16)
+                        .frame(width: 20, height: 20)
                         .foregroundStyle(Color.brandLabel)
                         .accessibilityHidden(true)
                 }
                 Text(section.title)
-                    .font(.title3.weight(.semibold))
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
                     .accessibilityAddTraits(.isHeader)
             }
+            .padding(.top, 8)
 
             ModelSummaryTable(rows: section.summaryRows)
-
-            ForEach(section.subsections) { subsection in
-                VStack(alignment: .leading, spacing: 12) {
-                    HairlineDivider()
-                    Text(subsection.title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.brandLabel)
-                        .accessibilityAddTraits(.isHeader)
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 448), spacing: 28, alignment: .top)],
-                        alignment: .leading,
-                        spacing: 20) {
-                        ForEach(subsection.blocks) { block in
-                            MetricBlock(block: block)
-                        }
-                        if !subsection.topPrograms.isEmpty {
-                            TopProgramsBlock(rows: subsection.topPrograms)
-                        }
-                    }
-                    if !subsection.purposeRows.isEmpty {
-                        PurposeBlock(rows: subsection.purposeRows)
-                            .padding(.top, 4)
-                    }
+                .warmCard()
+            Button {
+                showsDetails.toggle()
+            } label: {
+                Label(showsDetails ? "Hide Details" : "Show Details", systemImage: showsDetails ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color(nsColor: BrandPalette.markBlue))
+            .help("How each model works: speed, thinking, commands, and scripts")
+            .accessibilityLabel("\(showsDetails ? "Hide" : "Show") \(section.title) details")
+            if showsDetails {
+                ForEach(section.subsections) { subsection in
+                    MetricSubsection(subsection: subsection)
                 }
             }
         }
@@ -1025,21 +1027,66 @@ private struct ProviderSection: View {
     }
 }
 
+private struct MetricSubsection: View {
+    let subsection: ModelsDisplayReport.MetricSubsectionData
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(subsection.title)
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .foregroundStyle(Color.brandLabel)
+                .accessibilityAddTraits(.isHeader)
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 440), spacing: 24, alignment: .top)],
+                alignment: .leading,
+                spacing: 24) {
+                ForEach(subsection.blocks) { block in
+                    MetricBlock(block: block, color: Color(nsColor: subsection.theme.color))
+                }
+                if !subsection.topPrograms.isEmpty {
+                    TopProgramsBlock(rows: subsection.topPrograms, color: Color(nsColor: subsection.theme.color))
+                }
+            }
+            if !subsection.purposeRows.isEmpty {
+                PurposeBlock(rows: subsection.purposeRows)
+            }
+        }
+        .warmCard()
+    }
+}
+
+private struct WarmCardModifier: ViewModifier {
+    let padding: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CardSurfaceView.cornerRadius, style: .continuous)
+        content
+            .padding(padding)
+            .background(shape.fill(Color(nsColor: BrandPalette.raisedBackground))
+                .shadow(color: Color(nsColor: BrandPalette.cardShadow), radius: 8, y: 2))
+            .overlay(shape.strokeBorder(Color(nsColor: BrandPalette.separator), lineWidth: 1))
+    }
+}
+
+private extension View {
+    func warmCard(padding: CGFloat = CardSurfaceView.padding) -> some View { modifier(WarmCardModifier(padding: padding)) }
+}
+
 private struct ModelSummaryTable: View {
     let rows: [ModelsDisplayReport.SummaryTableRow]
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
             GridRow {
                 Text("Model")
-                Text("Requests").gridColumnAlignment(.trailing)
-                Text("Median tok/s").gridColumnAlignment(.trailing)
-                Text("Steps/turn").gridColumnAlignment(.trailing)
+                Text("Answers").gridColumnAlignment(.trailing)
+                Text("Tokens a second").gridColumnAlignment(.trailing)
+                Text("Steps").gridColumnAlignment(.trailing)
                 Text("Thinking").gridColumnAlignment(.trailing)
-                Text("Parallel tools").gridColumnAlignment(.trailing)
-                Text("Cmd success").gridColumnAlignment(.trailing)
+                Text("Multitasking").gridColumnAlignment(.trailing)
+                Text("Commands that work").gridColumnAlignment(.trailing)
             }
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Color.brandSecondaryLabel)
             .accessibilityHidden(true)
 
@@ -1077,18 +1124,19 @@ private struct ModelSummaryTable: View {
 }
 
 private enum MetricColumnLayout {
-    static let nameWidth: CGFloat = 168
+    static let nameWidth: CGFloat = 156
     static let valueWidth: CGFloat = 56
     static let detailWidth: CGFloat = 145
 }
 
 private struct MetricBlock: View {
     let block: ModelsDisplayReport.MetricBlockData
+    let color: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(block.title)
-                .font(.headline)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(block.rows) { row in
@@ -1097,7 +1145,7 @@ private struct MetricBlock: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(width: MetricColumnLayout.nameWidth, alignment: .leading)
-                        MetricBar(fraction: row.fraction)
+                        MetricBar(fraction: row.fraction, color: color)
                         Text(row.valueText)
                             .monospacedDigit()
                             .lineLimit(1)
@@ -1128,11 +1176,12 @@ private struct MetricBlock: View {
 
 private struct TopProgramsBlock: View {
     let rows: [ModelsDisplayReport.TopProgramRow]
+    let color: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Top shell programs")
-                .font(.headline)
+            Text("Most used commands")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(rows) { row in
@@ -1142,7 +1191,7 @@ private struct TopProgramsBlock: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(width: MetricColumnLayout.nameWidth, alignment: .leading)
-                        MetricBar(fraction: row.fraction)
+                        MetricBar(fraction: row.fraction, color: color)
                         Text(row.countText)
                             .monospacedDigit()
                             .lineLimit(1)
@@ -1161,7 +1210,7 @@ private struct TopProgramsBlock: View {
                     .help("\(row.program): \(row.countText) commands (\(row.shareText))")
                 }
             }
-            Text("Allowlisted primary program names only. Arguments, paths, and command text are never stored.")
+            Text("Only the name of each command is kept. What it was told to do, and to which files, is never stored.")
                 .font(.footnote)
                 .foregroundStyle(Color.brandSecondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1176,22 +1225,23 @@ private struct BarFill: Shape {
         let clamped = min(max(fraction, 0), 1)
         let width = rect.width * clamped
         guard width > 0 else { return Path() }
-        return Path(CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height))
+        return Path(roundedRect: CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height), cornerRadius: rect.height / 2)
     }
 }
 
 private struct MetricBar: View {
     let fraction: Double?
+    let color: Color
 
     var body: some View {
         ZStack(alignment: .leading) {
             Rectangle().fill(Color(nsColor: BrandPalette.fill))
             if let fraction {
-                BarFill(fraction: fraction).fill(Color(nsColor: BrandPalette.accentFill))
+                BarFill(fraction: fraction).fill(color)
             }
         }
         .frame(minWidth: 56, maxWidth: .infinity, minHeight: 8, maxHeight: 8)
-        .clipShape(RoundedRectangle(cornerRadius: 2))
+        .clipShape(Capsule())
     }
 }
 
@@ -1213,17 +1263,17 @@ private enum PurposeStyle {
     }
 
     static let all: [Entry] = [
-        Entry(purpose: .editsFileInPlace, title: "Edits a file in place"),
-        Entry(purpose: .writesFile, title: "Writes a new file"),
-        Entry(purpose: .readsJSON, title: "Reads JSON"),
-        Entry(purpose: .other, title: "Other")
+        Entry(purpose: .editsFileInPlace, title: "Changes a file"),
+        Entry(purpose: .writesFile, title: "Creates a file"),
+        Entry(purpose: .readsJSON, title: "Reads data"),
+        Entry(purpose: .other, title: "Something else")
     ]
 
     static func color(for purpose: InlineScriptPurpose) -> Color {
         switch purpose {
-        case .editsFileInPlace: Color(nsColor: BrandPalette.accentFill)
-        case .writesFile: Color(nsColor: BrandPalette.honey)
-        case .readsJSON: Color(nsColor: BrandPalette.secondaryLabel)
+        case .editsFileInPlace: Color(nsColor: BrandPalette.honey)
+        case .writesFile: Color(nsColor: BrandPalette.sky)
+        case .readsJSON: Color(nsColor: BrandPalette.mint)
         case .other: Color(nsColor: BrandPalette.tertiaryLabel)
         }
     }
@@ -1234,7 +1284,7 @@ private struct PurposeBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("What the inline Python does").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("What the quick Python scripts do").font(.system(size: 14, weight: .semibold, design: .rounded)).accessibilityAddTraits(.isHeader)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
                 GridRow {
                     Text("Model")
@@ -1242,7 +1292,7 @@ private struct PurposeBlock: View {
                     Color.clear.frame(height: 1).gridCellUnsizedAxes(.vertical)
                     ForEach(PurposeStyle.all, id: \.purpose) { entry in
                         HStack(spacing: 4) {
-                            Rectangle().fill(PurposeStyle.color(for: entry.purpose)).frame(width: 8, height: 8).accessibilityHidden(true)
+                            Circle().fill(PurposeStyle.color(for: entry.purpose)).frame(width: 8, height: 8).accessibilityHidden(true)
                             Text(entry.title)
                         }
                         .gridColumnAlignment(.trailing)
@@ -1270,7 +1320,7 @@ private struct PurposeBlock: View {
                 }
             }
             .font(.callout)
-            Text("Groups come from ordered keyword rules on the script. Shares of inline Python scripts with a known purpose.")
+            Text("A best guess from the words in each script.")
                 .font(.footnote).foregroundStyle(Color.brandSecondaryLabel).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1284,7 +1334,7 @@ private struct PurposeBlock: View {
             }
         }
         .frame(minWidth: 80, maxWidth: .infinity, minHeight: 8, maxHeight: 8)
-        .clipShape(RoundedRectangle(cornerRadius: 2))
+        .clipShape(Capsule())
     }
 }
 
@@ -1314,57 +1364,57 @@ private struct MetricDefinition: Identifiable {
 
     static func speedAndReasoning(for provider: HistoryProvider) -> [MetricDefinition] {
         [
-            MetricDefinition(title: "Requests", footnote: nil, isShare: false, emptyText: "0") { model in
+            MetricDefinition(title: "Answers", footnote: "How many times this model replied or took a step.", isShare: false, emptyText: "0") { model in
                 MetricReading(value: Double(model.responseCount), text: model.responseCount.formatted(), detail: "")
             },
             MetricDefinition(
-                title: "Output speed, tok/s (approximate)",
-                footnote: "Median output tokens, thinking included, per second from the prompt or tool result to the response's last log line. Includes the wait before the first token, so compare within one provider.",
+                title: "Writing speed",
+                footnote: "Tokens a second, counting the wait before it starts. A token is a small piece of a word. Compare models from the same provider only.",
                 isShare: false, emptyText: "No data") { model in
                 model.outputSpeed.map {
                     MetricReading(value: $0.median, text: $0.median.formatted(.number.precision(.fractionLength(0))),
-                                  detail: "\($0.sampleCount.formatted()) responses")
+                                  detail: "\($0.sampleCount.formatted()) answers")
                 }
             },
             MetricDefinition(
-                title: "Steps per turn",
-                footnote: "Mean model calls before the agent stops and replies, in sessions with tool use.",
+                title: "Steps before it replies",
+                footnote: "How many steps it takes on its own before it gets back to you.",
                 isShare: false, emptyText: "No data") { model in
                 model.stepsPerTurn.map {
                     MetricReading(value: $0.mean, text: $0.mean.formatted(.number.precision(.fractionLength(1))),
-                                  detail: "\($0.sampleCount.formatted()) turns")
+                                  detail: "\($0.sampleCount.formatted()) replies")
                 }
             },
-            share(title: "Thinking share of output tokens", footnote: "Responses with a known final token count only.",
+            share(title: "Thinking", footnote: "How much of what it writes is thinking to itself before it answers.",
                   unit: "tokens", compact: true) { $0.thinkingTokens },
-            share(title: "Responses with parallel tool calls",
-                  footnote: provider == .codex ? "Also counts one exec call that runs two or more commands."
-                      : "Two or more tool calls in one response.",
-                  unit: "responses") { $0.parallelToolCallResponses }
+            share(title: "Multitasking",
+                  footnote: provider == .codex ? "How often it uses two or more tools or commands at the same time."
+                      : "How often it uses two or more tools at the same time.",
+                  unit: "answers") { $0.parallelToolCallResponses }
         ]
     }
 
     static func shellAndGit(for provider: HistoryProvider) -> [MetricDefinition] {
         [
-            share(title: "Shell command success rate",
-                  footnote: "Commands with a recorded exit status.",
+            share(title: "Commands that work",
+                  footnote: "How often a command finishes without an error.",
                   unit: "commands") { $0.shellCommandSuccess },
-            share(title: "Uses grep instead of rg",
-                  footnote: provider == .claude ? "Shell searches only. The Grep tool is not counted." : "Shell searches only.",
+            share(title: "Uses the older search tool",
+                  footnote: provider == .claude ? "Searches with grep instead of the faster rg. Claude's own Grep tool is not counted." : "Searches with grep instead of the faster rg.",
                   unit: "searches") { $0.grepSearches },
-            share(title: "Commands piped into head or tail", footnote: nil, unit: "commands") { $0.headOrTailPipes },
-            MetricDefinition(title: "git status runs per commit", footnote: "Successful commits only.", isShare: false,
+            share(title: "Reads only part of a result", footnote: "Commands cut short with head or tail.", unit: "commands") { $0.headOrTailPipes },
+            MetricDefinition(title: "Checks before saving work", footnote: "How often it runs git status for each commit that worked.", isShare: false,
                              emptyText: "No commits") { model in
                 model.gitStatusPerCommit.value.map {
                     MetricReading(value: $0, text: $0.formatted(.number.precision(.fractionLength(1))),
                                   detail: "\(model.gitStatusPerCommit.count.formatted()) runs, \(model.gitStatusPerCommit.total.formatted()) commits")
                 }
             },
-            MetricDefinition(title: "Mean shell command length, chars", footnote: "Heredocs raise the mean.",
+            MetricDefinition(title: "Command length", footnote: "Average number of characters. A few very long commands raise it.",
                              isShare: false, emptyText: "No data") { model in
                 model.commandLength.map {
                     MetricReading(value: $0.mean, text: $0.mean.formatted(.number.precision(.fractionLength(0))),
-                                  detail: "median \($0.median.formatted(.number.precision(.fractionLength(0))))")
+                                  detail: "half are under \($0.median.formatted(.number.precision(.fractionLength(0))))")
                 }
             }
         ]
@@ -1373,26 +1423,26 @@ private struct MetricDefinition: Identifiable {
     static func inlineScripts(for provider: HistoryProvider) -> [MetricDefinition] {
         [
             MetricDefinition(
-                title: "Commands running inline code",
+                title: "Writes a quick script",
                 footnote: provider == .codex
-                    ? "Inline Python or JavaScript. Each command inside a code-mode script counts as one shell command."
-                    : "Inline Python or JavaScript, such as a heredoc into python3 or node -e.",
+                    ? "Commands that run a few lines of Python or JavaScript written on the spot. Each command inside a larger script counts as one."
+                    : "Commands that run a few lines of Python or JavaScript written on the spot.",
                 isShare: true, emptyText: "No data") { model in
                 model.inlineCode.value.map {
                     MetricReading(value: $0, text: percent($0),
                                   detail: "Python \(percent(model.inlinePython.value ?? 0)), JS \(percent(model.inlineJavaScript.value ?? 0))")
                 }
             },
-            share(title: "Saved script runs", footnote: "Running a saved script file. Not counted as inline code.",
+            share(title: "Runs a saved script", footnote: "Commands that run a script already saved in a file.",
                   unit: "commands") { $0.savedScriptRuns },
-            share(title: "Inline code outside the busiest project",
-                  footnote: "Inline code share of commands outside the project where this model runs the most commands. Project names are not stored.",
+            share(title: "Quick scripts in other projects",
+                  footnote: "The same share, leaving out the project where this model works the most. Project names are never stored.",
                   unit: "commands") { $0.inlineOutsideBusiestProject },
-            MetricDefinition(title: "Inline script length, lines", footnote: "Median, with the 90th percentile beside it.",
+            MetricDefinition(title: "Quick script length", footnote: "Typical number of lines.",
                              isShare: false, emptyText: "No data") { model in
                 model.inlineScriptLines.map {
                     MetricReading(value: $0.median, text: $0.median.formatted(.number.precision(.fractionLength(0))),
-                                  detail: "p90 \($0.percentile90.formatted(.number.precision(.fractionLength(0))))")
+                                  detail: "90% are under \($0.percentile90.formatted(.number.precision(.fractionLength(0))))")
                 }
             }
         ]

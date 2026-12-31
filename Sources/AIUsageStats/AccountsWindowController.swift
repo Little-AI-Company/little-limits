@@ -168,14 +168,17 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
             button.action = action
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
             button.imagePosition = .imageOnly
-            button.bezelStyle = .texturedRounded
+            button.bezelStyle = .rounded
             button.toolTip = tip
             button.setAccessibilityLabel(label)
+            button.contentTintColor = BrandPalette.label
             button.translatesAutoresizingMaskIntoConstraints = false
-            button.widthAnchor.constraint(equalToConstant: 28).isActive = true
             button.heightAnchor.constraint(equalToConstant: 28).isActive = true
         }
-        let sidebarActions = NSStackView(views: [addAccountButton, removeAccountButton])
+        addAccountButton.title = "Add Account"
+        addAccountButton.imagePosition = .imageLeading
+        for button in [removeAccountButton, settingsButton] { button.widthAnchor.constraint(equalToConstant: 28).isActive = true }
+        let sidebarActions = NSStackView(views: [addAccountButton, removeAccountButton, settingsButton])
         sidebarActions.orientation = .horizontal
         sidebarActions.alignment = .centerY
         sidebarActions.spacing = 6
@@ -183,7 +186,6 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         updateSidebarBackground()
         sidebarBackgroundView.addSubview(accountScroll)
         sidebarBackgroundView.addSubview(sidebarActions)
-        sidebarBackgroundView.addSubview(settingsButton)
         NSLayoutConstraint.activate([
             accountScroll.topAnchor.constraint(equalTo: sidebarBackgroundView.topAnchor),
             accountScroll.leadingAnchor.constraint(equalTo: sidebarBackgroundView.leadingAnchor),
@@ -191,8 +193,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
             accountScroll.bottomAnchor.constraint(equalTo: sidebarActions.topAnchor, constant: -8),
             sidebarActions.leadingAnchor.constraint(equalTo: sidebarBackgroundView.leadingAnchor, constant: 12),
             sidebarActions.bottomAnchor.constraint(equalTo: sidebarBackgroundView.bottomAnchor, constant: -12),
-            settingsButton.trailingAnchor.constraint(equalTo: sidebarBackgroundView.trailingAnchor, constant: -12),
-            settingsButton.centerYAnchor.constraint(equalTo: sidebarActions.centerYAnchor)
+            sidebarActions.trailingAnchor.constraint(lessThanOrEqualTo: sidebarBackgroundView.trailingAnchor, constant: -12)
         ])
         return sidebarBackgroundView
     }
@@ -543,35 +544,44 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
             let value = "\(RemainingPercentText.format(remaining)) left"
             let tone = limiting.map { HomeInterfaceFormatting.tone(for: $0, now: now) } ?? .neutral
             indicator = AccountSidebarCellView.Indicator(tone)
-            text = ([tone.word].compactMap { $0 } + [value, window]).joined(separator: " · ")
-            state = ([tone.word].compactMap { $0 } + [value]).joined(separator: ". ") + ". Lowest remaining current quota: \(window)."
+            if case .exhausted(let ready?) = AccountUsability(snapshot: snapshot, now: now) {
+                text = "Ready again \(HomeInterfaceFormatting.scheduleText(ready, now: now, calendar: .current))"
+            } else {
+                let span = switch limiting?.role {
+                case .session: "\(value) for now"
+                case .weekly: "\(value) this week"
+                case .other, nil: "\(value) · \(window)"
+                }
+                text = ([tone.word].compactMap { $0 } + [span]).joined(separator: " · ")
+            }
+            state = ([tone.word].compactMap { $0 } + [value]).joined(separator: ". ") + ". This is your tightest limit right now: \(window)."
             remainingFraction = max(0, min(1, remaining / 100))
             barColor = BrandPalette.quotaFillColor(for: tone, isStale: false)
         case .unknown:
             indicator = .unavailable
-            text = "Unavailable"
-            state = "Unavailable. A complete current usage reading is not available."
+            text = "No full reading yet"
+            state = "No full reading yet. Choose Refresh All to check again."
         case .inactive:
             indicator = .inactive
-            text = "Inactive"
-            state = "Inactive. All reported quota windows are inactive."
+            text = "Not in use"
+            state = "Not in use. None of this account's limits count right now."
         case .stale:
             indicator = .stale
-            text = lastRead.map { "Stale · last read \(Self.shortTime($0))" } ?? "Stale"
-            state = "Stale. The last reading is at least five minutes old or a reset has passed. Choose Refresh All to check usage."
+            text = lastRead.map { "Out of date · read \(Self.shortTime($0))" } ?? "Out of date"
+            state = "Out of date. The last reading is more than five minutes old, or a reset has passed. Choose Refresh All to check again."
             if let used = snapshot?.currentWindows.compactMap(\.utilizationPercent).filter(\.isFinite).max() {
                 remainingFraction = max(0, min(1, (100 - used) / 100))
                 barColor = BrandPalette.quotaFillColor(for: .neutral, isStale: true)
             }
         case .unavailable:
             indicator = .unavailable
-            text = "Unavailable"
-            state = "Unavailable. The provider could not supply current usage."
+            text = "No reading right now"
+            state = "No reading right now. Little Limits will keep trying."
         case .authenticationRequired:
             indicator = .signInRequired
             if profile.source == .claudeOAuth, snapshot?.needsKeychainPermission == true {
-                text = "Keychain access needed"
-                state = "Keychain access needed. Choose Allow Keychain Access… to restore readings."
+                text = "Permission needed"
+                state = "Permission needed. Choose Allow Access… to show readings again."
             } else {
                 text = "Sign-in required"
                 state = "Sign-in required. Choose Reconnect… on the account page."
@@ -608,8 +618,8 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if row == Self.homeRow || row == Self.modelsRow { return tableView.rowHeight }
-        if hasAccountsSectionHeader, row == Self.accountsHeaderRow { return 24 }
+        if row == Self.homeRow || row == Self.modelsRow { return tableView.rowHeight + 8 }
+        if hasAccountsSectionHeader, row == Self.accountsHeaderRow { return 32 }
         let identitySize: CGFloat = switch tableView.effectiveRowSizeStyle {
         case .small: 11
         case .large: 15
@@ -718,7 +728,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         menu.addItem(refresh)
 
         if profile.source == .claudeOAuth, model.snapshots[id]?.needsKeychainPermission == true {
-            let keychain = NSMenuItem(title: "Allow Keychain Access…", action: #selector(allowKeychainFromMenu(_:)), keyEquivalent: "")
+            let keychain = NSMenuItem(title: "Allow Access…", action: #selector(allowKeychainFromMenu(_:)), keyEquivalent: "")
             keychain.target = self
             keychain.representedObject = id
             keychain.isEnabled = canChange
@@ -921,7 +931,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
     private static func removalExplanation(for source: AccountSource) -> String {
         switch source {
         case .claudeOAuth:
-            "Removes this profile, its saved usage, and its Keychain sign-in from Little Limits. Your Claude account and local usage history are not affected."
+            "Removes this profile, its saved usage, and its saved sign-in from Little Limits. Your Claude account and local usage history are not affected."
         case .claudeCLI:
             "Removes this profile and its capture hook from Little Limits. Your Claude Code login and local usage history are not affected."
         case .codexDefaultLogin:

@@ -64,9 +64,7 @@ final class ApplicationModel {
         legacyMenuBarHiddenAccountIDs = Set(legacy.compactMap(UUID.init(uuidString:)))
         menuBarPrefersUseFirst = defaults.bool(forKey: Self.menuBarUseFirstKey)
         menuBarColorsLowNumbers = defaults.bool(forKey: Self.menuBarColorsLowNumbersKey)
-        googleSupportEnabled = isDemo
-            ? CommandLine.arguments.contains("--demo-google")
-            : defaults.bool(forKey: Self.googleSupportEnabledKey)
+        googleSupportEnabled = isDemo || defaults.object(forKey: Self.googleSupportEnabledKey) as? Bool ?? true
     }
 
     nonisolated private static let logger = Logger(subsystem: "com.parkerrex.ai-usage-stats", category: "History")

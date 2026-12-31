@@ -81,7 +81,7 @@ final class UsageEventDetailsViewController: NSViewController {
             view.removeFromSuperview()
         }
         let heading = NSTextField(wrappingLabelWithString: content.heading)
-        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        heading.font = BrandTypography.rounded(size: 13)
         heading.textColor = BrandPalette.label
         heading.preferredMaxLayoutWidth = 328
         heading.setAccessibilityLabel(content.heading)

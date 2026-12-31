@@ -9,15 +9,15 @@ enum HomeForecastRange: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .nextDay: "24h"
-        case .nextWeek: "7d"
-        case .thirtyDays: "30d"
+        case .nextDay: "1 Day"
+        case .nextWeek: "7 Days"
+        case .thirtyDays: "30 Days"
         }
     }
 
     var longTitle: String {
         switch self {
-        case .nextDay: "Next 1 day"
+        case .nextDay: "Next day"
         case .nextWeek: "Next 7 days"
         case .thirtyDays: "Next 7 days"
         }
@@ -53,7 +53,7 @@ enum HomeForecastMode: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .pooled: "Pooled"
+        case .pooled: "Together"
         case .byAccount: "By Account"
         }
     }
@@ -359,7 +359,7 @@ enum HomeForecastModel {
         let drain7d = QuotaForecast.drainRate(provider: historyProv, history: weekly, counted: counted,
                                               now: now, lookbackHours: 168)
         let title = provider.provider.title
-        let rateLine = usageRateLine(result.drain, title: title, hasCounted: !counted.isEmpty, now: now)
+        let rateLine = usageRateLine(result.drain, title: title, countedAccounts: counted.count, now: now)
         let reachesZeroLine = zeroLine(result.projection, title: title, range: range, now: now, calendar: calendar)
         let latest = Dictionary(grouping: own + ownLatest, by: \.accountID).mapValues { group in
             group.max { $0.observedAt < $1.observedAt }
@@ -368,35 +368,25 @@ enum HomeForecastModel {
         var lines = [rateLine, reachesZeroLine, updated]
         lines[0].provider = provider.provider
 
-        let updatedCaption = updated.value == "No recorded reading" ? "No recorded reading" : "Updated \(updated.value)"
-        let drain7dText = drain7d.map { "\(HomeInterfaceFormatting.percentText($0.percentPerHour)) per hour" }
+        let updatedCaption = updated.value == "No recorded reading" ? "No reading yet" : "Updated \(updated.value)"
+        let drain7dText = drain7d.map { rateText($0, accounts: counted.count) }
 
         let zeroSummaryText: String
         let zeroIsAlert = result.projection?.reachesZeroAt != nil
         if let projection = result.projection {
             if let zeroDate = projection.reachesZeroAt {
-                zeroSummaryText = "Reaches 0% \(HomeInterfaceFormatting.leadingSchedule(zeroDate, now: now, calendar: calendar))"
+                zeroSummaryText = "\(HomeInterfaceFormatting.leadingSchedule(zeroDate, now: now, calendar: calendar))"
             } else {
-                zeroSummaryText = "Stays above 0%"
+                zeroSummaryText = "Not in the \(range.longTitle.lowercased())"
             }
         } else {
             zeroSummaryText = "Unknown"
         }
 
-        let summaryOneLiner: String?
-        if let drain = result.drain {
-            let rate = "About \(HomeInterfaceFormatting.percentText(drain.percentPerHour)) per hour"
-            if let projection = result.projection {
-                if let zeroDate = projection.reachesZeroAt {
-                    summaryOneLiner = "\(rate) · reaches 0% \(HomeInterfaceFormatting.leadingSchedule(zeroDate, now: now, calendar: calendar))"
-                } else {
-                    summaryOneLiner = "\(rate) · stays above 0%"
-                }
-            } else {
-                summaryOneLiner = rate
-            }
-        } else {
-            summaryOneLiner = nil
+        let summaryOneLiner = result.projection.map { projection in
+            guard let zeroDate = projection.reachesZeroAt else { return "Should last through the \(range.longTitle.lowercased())" }
+            guard zeroDate > now else { return "Out of room now" }
+            return "Could run out \(HomeInterfaceFormatting.scheduleText(zeroDate, now: now, calendar: calendar))"
         }
 
         let start = now.addingTimeInterval(-range.lookbackDuration)
@@ -485,23 +475,26 @@ enum HomeForecastModel {
             notice: nil)
     }
 
-    static let noHistoryText = "No quota history yet. The forecast appears after the app records readings over time."
+    static let noHistoryText = "No history yet. Your forecast appears here after Little Limits has checked your usage a few times."
 
-    static func usageRateLine(_ drain: QuotaDrainRate?, title: String, hasCounted: Bool, now: Date) -> HomeTotalLine {
+    private static func rateText(_ drain: QuotaDrainRate, accounts: Int) -> String {
+        "\(HomeInterfaceFormatting.percentText(drain.percentPerHour / Double(max(1, accounts)))) an hour"
+    }
+
+    static func usageRateLine(_ drain: QuotaDrainRate?, title: String, countedAccounts: Int, now: Date) -> HomeTotalLine {
         guard let drain else {
-            let detail = hasCounted ? "Needs two readings in the last 24 hours" : "No current weekly reading"
+            let detail = countedAccounts > 0 ? "Needs two readings in the last day" : "No current weekly reading"
             return HomeTotalLine(label: "Usage rate", value: "Unknown", detail: detail,
                                  accessibilityLabel: "\(title) usage rate unknown, \(detail)",
                                  toolTip: "The usage rate is unknown. \(detail). Unknown is not zero.")
         }
-        let value = "About \(HomeInterfaceFormatting.percentText(drain.percentPerHour)) per hour"
+        let value = "About \(rateText(drain, accounts: countedAccounts))"
         let detail = drain.isShortLookback
             ? "From \(UsageFormatting.countdown(to: now.addingTimeInterval(drain.lookback), now: now)) of history"
-            : "Last 24 hours"
+            : "Over the last day"
         return HomeTotalLine(label: "Usage rate", value: value, detail: detail,
                              accessibilityLabel: "\(title) usage rate, \(value.lowercased()), \(detail.lowercased())",
-                             toolTip: "How much weekly quota left falls per hour across the counted accounts, summed, \(detail.lowercased()). "
-                                 + "Idle time counts. Resets and accounts joining or leaving the total do not.")
+                             toolTip: "How much of your week is used up each hour, \(detail.lowercased()). Quiet hours count too.")
     }
 
     static func zeroLine(_ projection: QuotaProjection?, title: String, range: HomeForecastRange, now: Date,
@@ -510,19 +503,19 @@ enum HomeForecastModel {
         guard let projection else {
             return HomeTotalLine(label: label, value: "Unknown", detail: "",
                                  accessibilityLabel: "\(title) weekly total reaches 0 percent, unknown",
-                                 toolTip: "Needs a known usage rate and at least one current weekly reading.")
+                                 toolTip: "Little Limits needs a few readings before it can tell.")
         }
         guard let date = projection.reachesZeroAt else {
             let value = "Not in the \(range.longTitle.lowercased())"
             return HomeTotalLine(label: label, value: value, detail: "",
                                  accessibilityLabel: "\(title) weekly total does not reach 0 percent in the \(range.longTitle.lowercased())",
-                                 toolTip: "At the current usage rate, with each counted account's reset, the weekly total stays above 0%.")
+                                 toolTip: "If you keep going like this, you will not run out.")
         }
         let value = HomeInterfaceFormatting.leadingSchedule(date, now: now, calendar: calendar)
         let detail = date <= now ? "Now" : HomeInterfaceFormatting.relativeText(date, now: now)
         return HomeTotalLine(label: label, value: value, detail: detail,
                              accessibilityLabel: "\(title) weekly total reaches 0 percent \(value), \(detail)",
-                             toolTip: "Projected from the usage rate and each counted account's reset: "
+                             toolTip: "If you keep going like this, and counting each reset on the way: "
                                  + "\(InterfaceFormatting.exactDate(date)).")
     }
 
@@ -548,9 +541,9 @@ enum HomeForecastModel {
                 continue
             }
             let changesOnly = latest.source.recordsOnlyChanges
-            spoken.append("\(name) updated \(when(latest))" + (changesOnly ? ", recorded only when quota changes" : ""))
+            spoken.append("\(name) updated \(when(latest))" + (changesOnly ? ", recorded only when usage changes" : ""))
             help.append("\(name): latest recorded reading \(InterfaceFormatting.exactDate(latest.observedAt))."
-                + (changesOnly ? " This source records a reading only when quota changes." : ""))
+                + (changesOnly ? " This account is only recorded when its usage changes." : ""))
         }
         return HomeTotalLine(label: "Updated", value: value, detail: detail,
                              accessibilityLabel: spoken.joined(separator: ", "), toolTip: help.joined(separator: " "))
@@ -559,8 +552,8 @@ enum HomeForecastModel {
     private static func chartLabel(title: String, mode: HomeForecastMode, capacity: Double, history: [[QuotaHistoryPoint]],
                                    projection: QuotaProjection?, range: HomeForecastRange, now: Date,
                                    calendar: Calendar) -> String {
-        let modeText = mode == .byAccount ? "per-account" : "pooled"
-        var parts = ["\(title) \(modeText) weekly quota remaining, 0 to \(Int(capacity)) percent"]
+        let modeText = mode == .byAccount ? "per-account" : "combined"
+        var parts = ["\(title) \(modeText) weekly room left, 0 to 100 percent"]
         if let first = history.first?.first {
             parts.append("history from \(HomeInterfaceFormatting.scheduleText(first.date, now: now, calendar: calendar))"
                 + (history.count > 1 ? " with \(history.count - 1) gap\(history.count == 2 ? "" : "s")" : ""))
@@ -568,8 +561,8 @@ enum HomeForecastModel {
             parts.append("no history in this range")
         }
         if let projection, let start = projection.points.first, let end = projection.points.last {
-            parts.append("\(RemainingPercentText.format(start.remainingPercent)) now, "
-                + "projected \(RemainingPercentText.format(end.remainingPercent)) at the end of the \(range.longTitle.lowercased())")
+            parts.append("\(RemainingPercentText.format(start.remainingPercent / capacity * 100)) now, "
+                + "projected \(RemainingPercentText.format(end.remainingPercent / capacity * 100)) at the end of the \(range.longTitle.lowercased())")
         }
         return parts.joined(separator: "; ")
     }

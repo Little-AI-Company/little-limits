@@ -19,8 +19,8 @@ final class HomeForecastView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        let title = NSTextField(labelWithString: "Quota Trends & Forecast")
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        let title = NSTextField(labelWithString: "Will It Last?")
+        title.font = BrandTypography.sectionTitle
         title.textColor = BrandPalette.label
         title.setAccessibilityRole(.staticText)
 
@@ -30,7 +30,7 @@ final class HomeForecastView: NSView {
         modeControl.action = #selector(chooseMode(_:))
         modeControl.selectedSegment = HomeForecastMode.pooled.rawValue
         modeControl.setAccessibilityLabel("Forecast chart mode")
-        modeControl.toolTip = "View pooled capacity across accounts or compare each account individually."
+        modeControl.toolTip = "See all your accounts added together, or each one on its own."
 
         rangeControl.controlSize = .small
         rangeControl.segmentStyle = .automatic
@@ -38,7 +38,7 @@ final class HomeForecastView: NSView {
         rangeControl.action = #selector(chooseRange(_:))
         rangeControl.selectedSegment = HomeForecastRange.nextWeek.rawValue
         rangeControl.setAccessibilityLabel("Forecast time range")
-        rangeControl.toolTip = "Choose how much history and forecast horizon to plot."
+        rangeControl.toolTip = "Choose how far back and ahead to look."
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -55,13 +55,13 @@ final class HomeForecastView: NSView {
 
         blocks.orientation = .vertical
         blocks.alignment = .leading
-        blocks.spacing = 18
+        blocks.spacing = 22
         blocks.detachesHiddenViews = true
 
         let column = NSStackView(views: [header, blocks])
         column.orientation = .vertical
         column.alignment = .leading
-        column.spacing = 10
+        column.spacing = 16
         column.translatesAutoresizingMaskIntoConstraints = false
         addSubview(column)
         NSLayoutConstraint.activate([
@@ -98,8 +98,8 @@ final class HomeForecastView: NSView {
         modeControl.isHidden = !hasAnyChart
         modeControl.isEnabled = !lockToByAccount
         modeControl.toolTip = lockToByAccount
-            ? "Showing a single account in By Account mode."
-            : "View pooled capacity across accounts or compare each account individually."
+            ? "You are looking at one account."
+            : "See all your accounts added together, or each one on its own."
 
         guard forecasts != self.forecasts || notice != self.notice else { return }
         let previous = self.forecasts
@@ -158,7 +158,7 @@ final class HomeForecastView: NSView {
 private final class HomeForecastBlockView: NSView {
     private let headerRow = NSStackView()
     private let providerIcon = HomePassImageView()
-    private let providerTitle = HomeText.label("", size: 14, weight: .semibold)
+    private let providerTitle = HomeText.label("", size: 15, weight: .semibold)
     private let updatedCaption = HomeText.label("", size: 12, color: BrandPalette.secondaryLabel)
     private let metricsRow = NSStackView()
     private let legendRow = NSStackView()
@@ -183,8 +183,8 @@ private final class HomeForecastBlockView: NSView {
         headerRow.setCustomSpacing(10, after: providerTitle)
 
         metricsRow.orientation = .horizontal
-        metricsRow.alignment = .firstBaseline
-        metricsRow.spacing = 20
+        metricsRow.alignment = .top
+        metricsRow.spacing = 36
         metricsRow.detachesHiddenViews = true
         metricsRow.setHuggingPriority(.required, for: .horizontal)
         metricsRow.setContentHuggingPriority(.required, for: .horizontal)
@@ -203,7 +203,7 @@ private final class HomeForecastBlockView: NSView {
         let stack = NSStackView(views: [notice, headerRow, metricsRow, legendRow, chart])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 6
+        stack.spacing = 10
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
@@ -256,7 +256,7 @@ private final class HomeForecastBlockView: NSView {
         guard forecast.notice == nil else { return }
 
         metricsRow.addArrangedSubview(metricPair(
-            label: "24h burn",
+            label: "Lately",
             value: forecast.drain24hText,
             detail: forecast.drain24hDetail,
             isAlert: false,
@@ -264,15 +264,15 @@ private final class HomeForecastBlockView: NSView {
 
         if let drain7d = forecast.drain7dText {
             metricsRow.addArrangedSubview(metricPair(
-                label: "7d avg",
+                label: "Usually",
                 value: drain7d,
-                detail: "",
+                detail: "Over the last 7 days",
                 isAlert: false,
-                toolTip: "Average hourly weekly quota burn over the past 7 days."))
+                toolTip: "How much of your week you usually use each hour."))
         }
 
         metricsRow.addArrangedSubview(metricPair(
-            label: "Projected floor",
+            label: "Runs out",
             value: forecast.zeroText,
             detail: forecast.zeroDetail,
             isAlert: forecast.zeroIsAlert,
@@ -284,8 +284,8 @@ private final class HomeForecastBlockView: NSView {
         keyField.setContentHuggingPriority(.required, for: .horizontal)
         keyField.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let valueField = HomeText.label(value, size: 13, weight: .semibold, digits: true,
-                                        color: isAlert ? BrandPalette.destructive : BrandPalette.label)
+        let valueField = HomeText.label(value, size: 15, weight: .semibold, digits: true,
+                                        color: isAlert ? BrandPalette.warning : BrandPalette.label)
         valueField.setContentHuggingPriority(.required, for: .horizontal)
         valueField.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -295,9 +295,9 @@ private final class HomeForecastBlockView: NSView {
             items.append(detailField)
         }
         let stack = NSStackView(views: items)
-        stack.orientation = .horizontal
-        stack.alignment = .firstBaseline
-        stack.spacing = 6
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
         stack.setContentHuggingPriority(.required, for: .horizontal)
         stack.toolTip = toolTip
         return stack
@@ -364,11 +364,11 @@ private final class ForecastLegendSwatch: NSView {
 private enum ForecastChartPalette {
     static func nsColor(for index: Int) -> NSColor {
         switch index % 5 {
-        case 0: BrandPalette.label
-        case 1: BrandPalette.markBlue
-        case 2: StateSymbolColor.warning
-        case 3: BrandPalette.success
-        default: BrandPalette.secondaryLabel
+        case 0: BrandPalette.lavender
+        case 1: BrandPalette.sky
+        case 2: BrandPalette.mint
+        case 3: BrandPalette.honey
+        default: BrandPalette.coral
         }
     }
 
@@ -412,9 +412,9 @@ struct HomeForecastChart: View {
         if let inspect {
             HStack(spacing: 8) {
                 Text(dateText(inspect.date, model: model))
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(Color(nsColor: BrandPalette.label))
-                Text(inspect.isProjected ? "Projected" : "History")
+                Text(inspect.isProjected ? "Forecast" : "Past")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color(nsColor: BrandPalette.secondaryLabel))
                 ForEach(inspect.values, id: \.id) { entry in
@@ -428,7 +428,7 @@ struct HomeForecastChart: View {
                                 .foregroundStyle(Color(nsColor: BrandPalette.secondaryLabel))
                         }
                         Text(entry.valueText)
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                             .foregroundStyle(Color(nsColor: BrandPalette.label))
                     }
                 }
@@ -442,7 +442,7 @@ struct HomeForecastChart: View {
             .lineLimit(1)
         } else {
             HStack(spacing: 8) {
-                Text("Solid: history · Dashed: projected · Hover chart to inspect")
+                Text("Solid line is the past. Dashed line is the forecast. Point at the chart to see more.")
                     .font(.system(size: 11))
                     .foregroundStyle(Color(nsColor: BrandPalette.secondaryLabel))
                 Spacer(minLength: 0)
@@ -453,8 +453,8 @@ struct HomeForecastChart: View {
 
     private func chartCanvas(model: HomeForecastChartModel, inspect: ChartInspection?) -> some View {
         let yMax = max(100, model.capacityPercent)
-        let yStep: Double = yMax <= 100 ? 50 : 100
-        let areaTopAlpha: Double = colorScheme == .dark ? 0.10 : 0.06
+        let yStep = yMax / 2
+        let areaTopAlpha: Double = colorScheme == .dark ? 0.30 : 0.20
         let totalSpan = model.end.timeIntervalSince(model.start)
 
         return Chart {
@@ -472,7 +472,7 @@ struct HomeForecastChart: View {
                 AxisGridLine().foregroundStyle(Color(nsColor: BrandPalette.separator))
                 AxisValueLabel {
                     if let percent = value.as(Double.self) {
-                        Text("\(Int(percent))%")
+                        Text("\(Int((percent / yMax * 100).rounded()))%")
                             .font(.system(size: 10).monospacedDigit())
                             .foregroundStyle(Color(nsColor: BrandPalette.secondaryLabel))
                     }
@@ -482,7 +482,6 @@ struct HomeForecastChart: View {
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 8)) { value in
                 AxisGridLine().foregroundStyle(Color(nsColor: BrandPalette.separator))
-                AxisTick().foregroundStyle(Color(nsColor: BrandPalette.separator))
                 AxisValueLabel {
                     if let date = value.as(Date.self) {
                         Text(xAxisLabel(date, totalSpan: totalSpan))
@@ -531,8 +530,8 @@ struct HomeForecastChart: View {
                              series: .value("Area", "HistoryArea \(index)"))
                         .foregroundStyle(LinearGradient(
                             colors: [
-                                Color(nsColor: BrandPalette.label).opacity(areaTopAlpha),
-                                Color(nsColor: BrandPalette.label).opacity(0)
+                                Color(nsColor: BrandPalette.lavender).opacity(areaTopAlpha),
+                                Color(nsColor: BrandPalette.lavender).opacity(0)
                             ],
                             startPoint: .top,
                             endPoint: .bottom))
@@ -541,8 +540,8 @@ struct HomeForecastChart: View {
             ForEach(run, id: \.date) { point in
                 LineMark(x: .value("Time", point.date), y: .value("Remaining", point.remainingPercent),
                          series: .value("Line", "History \(index)"))
-                    .foregroundStyle(Color(nsColor: BrandPalette.label))
-                    .lineStyle(StrokeStyle(lineWidth: 1.75))
+                    .foregroundStyle(Color(nsColor: BrandPalette.lavender))
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                     .accessibilityLabel("History, \(dateText(point.date, model: model))")
                     .accessibilityValue(valueText(point.remainingPercent, capacity: model.capacityPercent))
             }
@@ -550,30 +549,30 @@ struct HomeForecastChart: View {
         ForEach(model.projection, id: \.date) { point in
             LineMark(x: .value("Time", point.date), y: .value("Remaining", point.remainingPercent),
                      series: .value("Line", "Projection"))
-                .foregroundStyle(Color(nsColor: BrandPalette.label).opacity(0.75))
-                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                .foregroundStyle(Color(nsColor: BrandPalette.lavender).opacity(0.75))
+                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, dash: [4, 5]))
                 .accessibilityLabel("Projection, \(dateText(point.date, model: model))")
                 .accessibilityValue(valueText(point.remainingPercent, capacity: model.capacityPercent))
         }
         if let current = model.currentRemaining {
             PointMark(x: .value("Now", model.now), y: .value("Remaining", current))
-                .foregroundStyle(Color(nsColor: BrandPalette.label))
-                .symbolSize(26)
+                .foregroundStyle(Color(nsColor: BrandPalette.lavender))
+                .symbolSize(46)
         }
         ForEach(Array(model.resets.enumerated()), id: \.offset) { _, reset in
             if let projectedY = interpolatedValue(in: model.projection, at: reset.date) {
                 PointMark(x: .value("Reset", reset.date), y: .value("Remaining", projectedY))
                     .symbol {
                         Circle()
-                            .fill(Color(nsColor: BrandPalette.contentBackground))
-                            .overlay(Circle().stroke(Color(nsColor: BrandPalette.label), lineWidth: 1.5))
-                            .frame(width: 7, height: 7)
+                            .fill(Color(nsColor: BrandPalette.raisedBackground))
+                            .overlay(Circle().stroke(Color(nsColor: BrandPalette.lavender), lineWidth: 2))
+                            .frame(width: 8, height: 8)
                     }
             }
         }
         if let zeroDate = model.reachesZeroAt, zeroDate >= model.start, zeroDate <= model.end {
             PointMark(x: .value("Zero", zeroDate), y: .value("Remaining", 0.0))
-                .foregroundStyle(Color(nsColor: BrandPalette.destructive))
+                .foregroundStyle(Color(nsColor: BrandPalette.coral))
                 .symbolSize(38)
         }
     }
@@ -599,7 +598,7 @@ struct HomeForecastChart: View {
                     LineMark(x: .value("Time", point.date), y: .value("Remaining", point.remainingPercent),
                              series: .value("Line", "AccountHistory \(series.id) \(index)"))
                         .foregroundStyle(strokeColor)
-                        .lineStyle(StrokeStyle(lineWidth: 1.75, dash: dash))
+                        .lineStyle(StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round, dash: dash))
                         .accessibilityLabel("\(series.name) history, \(dateText(point.date, model: model))")
                         .accessibilityValue("\(RemainingPercentText.format(point.remainingPercent)) left")
                 }
@@ -608,7 +607,7 @@ struct HomeForecastChart: View {
                 LineMark(x: .value("Time", point.date), y: .value("Remaining", point.remainingPercent),
                          series: .value("Line", "AccountProjection \(series.id)"))
                     .foregroundStyle(strokeColor.opacity(0.75))
-                    .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 3]))
+                    .lineStyle(StrokeStyle(lineWidth: 1.75, lineCap: .round, dash: [4, 5]))
             }
             if let current = series.currentRemaining {
                 PointMark(x: .value("Now", model.now), y: .value("Remaining", current))
@@ -620,7 +619,7 @@ struct HomeForecastChart: View {
                     PointMark(x: .value("Reset", reset.date), y: .value("Remaining", projectedY))
                         .symbol {
                             Circle()
-                                .fill(Color(nsColor: BrandPalette.contentBackground))
+                                .fill(Color(nsColor: BrandPalette.raisedBackground))
                                 .overlay(Circle().stroke(strokeColor, lineWidth: 1.5))
                                 .frame(width: 6, height: 6)
                         }
@@ -628,7 +627,7 @@ struct HomeForecastChart: View {
             }
             if let zeroDate = series.reachesZeroAt, zeroDate >= model.start, zeroDate <= model.end {
                 PointMark(x: .value("Zero", zeroDate), y: .value("Remaining", 0.0))
-                    .foregroundStyle(Color(nsColor: BrandPalette.destructive))
+                    .foregroundStyle(Color(nsColor: BrandPalette.coral))
                     .symbolSize(34)
             }
         }
@@ -672,7 +671,7 @@ struct HomeForecastChart: View {
     }
 
     private func valueText(_ remaining: Double, capacity: Double) -> String {
-        "\(RemainingPercentText.format(remaining)) of \(Int(capacity))% left"
+        "\(RemainingPercentText.format(remaining / capacity * 100)) left"
     }
 
     private func interpolatedValue(in points: [QuotaProjectionPoint], at date: Date) -> Double? {
@@ -728,7 +727,7 @@ struct HomeForecastChart: View {
             let nearReset = model.resets.first { abs($0.date.timeIntervalSince(snappedDate)) <= snapLimit }
             let resetNote = nearReset.map { reset -> String in
                 let who = model.accountNames[reset.accountID].map { " (\($0))" } ?? ""
-                return "+\(RemainingPercentText.format(reset.gainPercent)) reset\(who)"
+                return "Reset adds \(RemainingPercentText.format(reset.gainPercent / model.capacityPercent * 100))\(who)"
             }
             return ChartInspection(
                 date: snappedDate,
@@ -739,7 +738,7 @@ struct HomeForecastChart: View {
                         label: "",
                         remaining: remaining,
                         valueText: valueText(remaining, capacity: model.capacityPercent),
-                        color: Color(nsColor: BrandPalette.label))
+                        color: Color(nsColor: BrandPalette.lavender))
                 ],
                 resetNote: resetNote)
         } else {
@@ -759,7 +758,7 @@ struct HomeForecastChart: View {
                             color: color))
                     }
                     if resetNote == nil, let reset = series.resets.first(where: { abs($0.date.timeIntervalSince(snappedDate)) <= snapLimit }) {
-                        resetNote = "+\(RemainingPercentText.format(reset.gainPercent)) reset (\(series.name))"
+                        resetNote = "Reset adds \(RemainingPercentText.format(reset.gainPercent)) (\(series.name))"
                     }
                 } else if let point = nearestPoint(in: series.history, at: targetDate, maxDistance: snapLimit) {
                     if entries.isEmpty { snappedDate = point.date }

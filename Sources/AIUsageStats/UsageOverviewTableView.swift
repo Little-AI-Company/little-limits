@@ -16,7 +16,7 @@ final class UsageOverviewTableView: NSView, NSTableViewDataSource, NSTableViewDe
     private let scroll = HomeNestedScrollView()
     private let table = OverviewTableView()
     private var rows: [HomeAccountRow] = []
-    private var headings = HomeColumnHeadings(session: "Session", weekly: "Weekly", other: "Other limits")
+    private var headings = HomeColumnHeadings(session: "5-hour", weekly: "Weekly", other: "Other limits")
     private var showsOtherColumn = true
     private var showsEarnedColumn = true
 
@@ -228,7 +228,7 @@ final class UsageOverviewTableView: NSView, NSTableViewDataSource, NSTableViewDe
         menu.addItem(refreshItem)
 
         if record.needsKeychainPermission {
-            let keychainItem = NSMenuItem(title: "Allow Keychain Access…", action: #selector(contextAllowKeychain(_:)), keyEquivalent: "")
+            let keychainItem = NSMenuItem(title: "Allow Access…", action: #selector(contextAllowKeychain(_:)), keyEquivalent: "")
             keychainItem.target = self
             keychainItem.representedObject = record.id
             keychainItem.isEnabled = canAct && onAllowKeychain != nil
@@ -304,7 +304,7 @@ final class UsageOverviewTableView: NSView, NSTableViewDataSource, NSTableViewDe
         title(headings.other, for: .other, help: HomeInterfaceFormatting.otherColumnHelp)
         title(Column.earned.defaultTitle, for: .earned, help: HomeInterfaceFormatting.earnedColumnHelp)
         title("Updated", for: .updated, help: HomeInterfaceFormatting.updatedColumnHelp)
-        title("Account", for: .account, help: "Provider, account, and reported plan.")
+        title("Account", for: .account, help: "Your account and its plan. Choose one to see more.")
     }
 
     private func title(_ title: String, for column: Column, help: String) {
@@ -336,7 +336,7 @@ private enum Column: String, CaseIterable {
     var defaultTitle: String {
         switch self {
         case .account: "Account"
-        case .session: "Session"
+        case .session: "5-hour"
         case .weekly: "Weekly"
         case .other: "Other limits"
         case .earned: "Earned resets"
@@ -346,7 +346,7 @@ private enum Column: String, CaseIterable {
 
     var minimumWidth: CGFloat {
         switch self {
-        case .account: 150
+        case .account: 186
         case .session, .weekly: 120
         case .other: 120
         case .earned: 112
@@ -356,17 +356,17 @@ private enum Column: String, CaseIterable {
 
     var initialWidth: CGFloat {
         switch self {
-        case .account: 224
-        case .session, .weekly: 148
-        case .other: 168
-        case .earned: 144
-        case .updated: 100
+        case .account: 196
+        case .session, .weekly: 150
+        case .other: 146
+        case .earned: 120
+        case .updated: 86
         }
     }
 
     var help: String {
         switch self {
-        case .account: "Provider, account, and reported plan."
+        case .account: "Your account and its plan. Choose one to see more."
         case .session: HomeInterfaceFormatting.sessionColumnHelp
         case .weekly: HomeInterfaceFormatting.weeklyColumnHelp
         case .other: HomeInterfaceFormatting.otherColumnHelp
@@ -458,15 +458,15 @@ private final class OverviewRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         if isHovered && !isSelected {
-            BrandPalette.fill.setFill()
-            bounds.fill()
+            BrandPalette.contentBackground.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 2), xRadius: 10, yRadius: 10).fill()
         }
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
         BrandPalette.selectedContentBackground.setFill()
-        bounds.fill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 2), xRadius: 10, yRadius: 10).fill()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -478,7 +478,7 @@ private final class OverviewRowView: NSTableRowView {
 @MainActor
 private final class PaperHeaderView: NSTableHeaderView {
     override func draw(_ dirtyRect: NSRect) {
-        BrandPalette.contentBackground.setFill()
+        BrandPalette.raisedBackground.setFill()
         dirtyRect.fill()
         super.draw(dirtyRect)
         let pixel = 1.0 / (window?.backingScaleFactor ?? 2.0)
@@ -495,7 +495,7 @@ private final class PaperHeaderView: NSTableHeaderView {
 private final class PaperHeaderCell: NSTableHeaderCell {
     override init(textCell string: String) {
         super.init(textCell: string)
-        font = .systemFont(ofSize: 11, weight: .medium)
+        font = BrandTypography.rounded(size: 12)
         textColor = BrandPalette.secondaryLabel
     }
 
@@ -504,7 +504,7 @@ private final class PaperHeaderCell: NSTableHeaderCell {
     }
 
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
-        BrandPalette.contentBackground.setFill()
+        BrandPalette.raisedBackground.setFill()
         cellFrame.fill()
         let pixel = 1.0 / (controlView.window?.backingScaleFactor ?? 2.0)
         BrandPalette.separator.setFill()
@@ -517,7 +517,7 @@ private final class PaperHeaderCell: NSTableHeaderCell {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            .font: BrandTypography.rounded(size: 12),
             .foregroundColor: BrandPalette.secondaryLabel,
             .paragraphStyle: paragraph
         ]
@@ -577,7 +577,6 @@ private final class AccountCell: NSTableCellView {
         titleLine.spacing = 6
         titleLine.detachesHiddenViews = true
         titleLine.addArrangedSubview(planField)
-        titleLine.addArrangedSubview(useFirstStack)
 
         statusLine.orientation = .horizontal
         statusLine.alignment = .centerY
@@ -589,19 +588,19 @@ private final class AccountCell: NSTableCellView {
         lines.spacing = 2
         lines.detachesHiddenViews = true
         lines.translatesAutoresizingMaskIntoConstraints = false
-        for line in [titleLine, identityField, statusLine] {
+        for line in [titleLine, identityField, useFirstStack, statusLine] {
             lines.addArrangedSubview(line)
         }
         addSubview(icon)
         addSubview(lines)
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            icon.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
-            lines.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            icon.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            icon.widthAnchor.constraint(equalToConstant: 18),
+            icon.heightAnchor.constraint(equalToConstant: 18),
+            lines.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
             lines.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
-            lines.topAnchor.constraint(equalTo: topAnchor, constant: 8)
+            lines.topAnchor.constraint(equalTo: topAnchor, constant: 14)
         ])
     }
 
@@ -644,7 +643,8 @@ private final class AccountCell: NSTableCellView {
     }
 
     static func height(for row: HomeAccountRow) -> CGFloat {
-        var height: CGFloat = 16 + 18 + 17
+        var height: CGFloat = 28 + 18 + 17
+        if row.isUseFirst { height += 18 }
         if row.status != nil { height += 18 }
         return height
     }
@@ -658,13 +658,13 @@ private final class MeterCell: NSTableCellView {
         super.init(frame: frameRect)
         lines.orientation = .vertical
         lines.alignment = .leading
-        lines.spacing = 8
+        lines.spacing = 12
         lines.translatesAutoresizingMaskIntoConstraints = false
         addSubview(lines)
         NSLayoutConstraint.activate([
             lines.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             lines.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            lines.topAnchor.constraint(equalTo: topAnchor, constant: 8)
+            lines.topAnchor.constraint(equalTo: topAnchor, constant: 14)
         ])
     }
 
@@ -680,7 +680,7 @@ private final class MeterCell: NSTableCellView {
             let group = NSStackView()
             group.orientation = .vertical
             group.alignment = .leading
-            group.spacing = 2
+            group.spacing = 3
             group.translatesAutoresizingMaskIntoConstraints = false
             for line in record.preface {
                 group.addArrangedSubview(HomeText.label(line, size: 12, color: BrandPalette.secondaryLabel))
@@ -688,7 +688,7 @@ private final class MeterCell: NSTableCellView {
             if !record.primary.isEmpty {
                 let primary = record.isQuiet
                     ? HomeText.label(record.primary, size: 13, color: BrandPalette.secondaryLabel)
-                    : HomeText.label(record.primary, size: 13, weight: .semibold, digits: true)
+                    : HomeText.label(record.primary, size: 15, weight: .semibold, digits: true)
                 var value: [NSView] = [primary]
                 if let symbol = HomeText.stateSymbol(record.tone, size: 12) { value.insert(symbol, at: 0) }
                 if value.count == 1 {
@@ -706,8 +706,7 @@ private final class MeterCell: NSTableCellView {
                     bar.update(
                         fraction: fraction,
                         fillColor: BrandPalette.quotaFillColor(for: record.tone, isStale: record.isStale),
-                        paceFraction: record.paceFraction,
-                        barHeight: 4)
+                        barHeight: 8)
                     group.addArrangedSubview(bar)
                     bar.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
                 }
@@ -731,21 +730,21 @@ private final class MeterCell: NSTableCellView {
 
     static func height(for cell: HomeMeterCell) -> CGFloat {
         let records = records(in: cell)
-        guard !records.isEmpty else { return 36 }
+        guard !records.isEmpty else { return 46 }
         let body = records.reduce(CGFloat(0)) { total, record in
             var line: CGFloat = 0
-            line += CGFloat(record.preface.count) * 17
+            line += CGFloat(record.preface.count) * 18
             if !record.primary.isEmpty {
-                line += 18
-                if record.remainingFraction != nil { line += 10 }
-                if record.tone.word != nil { line += 17 }
+                line += 21
+                if record.remainingFraction != nil { line += 15 }
+                if record.tone.word != nil { line += 18 }
             }
-            if record.secondary != nil { line += 17 }
-            if record.tertiary != nil { line += 17 }
+            if record.secondary != nil { line += 18 }
+            if record.tertiary != nil { line += 18 }
             return total + line
         }
-        let interRecord = CGFloat(max(0, records.count - 1)) * 8
-        return 16 + body + interRecord
+        let interRecord = CGFloat(max(0, records.count - 1)) * 12
+        return 28 + body + interRecord
     }
 
     private static func records(in cell: HomeMeterCell) -> [HomeReadingLine] {
@@ -758,7 +757,7 @@ private final class MeterCell: NSTableCellView {
 
 @MainActor
 private final class UpdatedCell: NSTableCellView {
-    private let primaryField = HomeText.label("", size: 13, weight: .regular, digits: true)
+    private let primaryField = HomeText.label("", size: 12, digits: true, color: BrandPalette.secondaryLabel)
     private let secondaryField = HomeText.label("", size: 12, color: BrandPalette.secondaryLabel)
 
     override init(frame frameRect: NSRect) {
@@ -772,7 +771,7 @@ private final class UpdatedCell: NSTableCellView {
         NSLayoutConstraint.activate([
             lines.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             lines.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            lines.topAnchor.constraint(equalTo: topAnchor, constant: 8)
+            lines.topAnchor.constraint(equalTo: topAnchor, constant: 14)
         ])
     }
 
@@ -788,6 +787,6 @@ private final class UpdatedCell: NSTableCellView {
     }
 
     static func height(primary: String, secondary: String?) -> CGFloat {
-        secondary == nil ? 36 : 54
+        secondary == nil ? 46 : 64
     }
 }

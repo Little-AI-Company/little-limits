@@ -3,9 +3,9 @@ import AppKit
 @MainActor
 final class QuotaBarView: NSView {
     private var fraction: Double?
-    private var fillColor: NSColor = BrandPalette.accentFill
+    private var fillColor: NSColor = BrandPalette.mint
     private var paceFraction: Double?
-    private var barHeight: CGFloat = 5
+    private var barHeight: CGFloat = 8
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -25,7 +25,7 @@ final class QuotaBarView: NSView {
         NSSize(width: NSView.noIntrinsicMetric, height: max(barHeight + 4, 8))
     }
 
-    func update(fraction: Double?, fillColor: NSColor, paceFraction: Double? = nil, barHeight: CGFloat = 5) {
+    func update(fraction: Double?, fillColor: NSColor, paceFraction: Double? = nil, barHeight: CGFloat = 8) {
         let normalizedFraction = fraction.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
         let normalizedPace = paceFraction.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
         let normalizedHeight = max(barHeight, 2)
@@ -91,10 +91,10 @@ final class SegmentedQuotaBarView: NSView, NSViewToolTipOwner {
         let tooltip: String
     }
 
-    private static let segmentGap: CGFloat = 2
+    private static let segmentGap: CGFloat = 4
 
     private var segments: [Segment] = []
-    private var barHeight: CGFloat = 7
+    private var barHeight: CGFloat = 10
     private var toolTipByTag: [NSView.ToolTipTag: String] = [:]
     private var lastToolTipBounds: NSRect = .zero
     private var toolTipsNeedRebuild = false
@@ -114,7 +114,7 @@ final class SegmentedQuotaBarView: NSView, NSViewToolTipOwner {
         NSSize(width: 160, height: barHeight + 2)
     }
 
-    func update(segments: [Segment], barHeight: CGFloat = 7) {
+    func update(segments: [Segment], barHeight: CGFloat = 10) {
         let normalizedHeight = max(barHeight, 2)
         let normalized = segments.compactMap { segment -> Segment? in
             guard segment.weight.isFinite, segment.weight > 0 else { return nil }
@@ -151,32 +151,20 @@ final class SegmentedQuotaBarView: NSView, NSViewToolTipOwner {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let height = min(barHeight, bounds.height)
             let y = (bounds.height - height) / 2
-            let outerRect = NSRect(x: 0, y: y, width: bounds.width, height: height)
-            let outerRadius = height / 2
-            let slots = slotRects(in: bounds, y: y, height: height)
-
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(roundedRect: outerRect, xRadius: outerRadius, yRadius: outerRadius).addClip()
-            for (index, segment) in segments.enumerated() {
-                let slotRect = slots[index]
+            for (segment, slot) in zip(segments, slotRects(in: bounds, y: y, height: height)) where slot.width > 0 {
+                let radius = min(height, slot.width) / 2
+                let track = NSBezierPath(roundedRect: slot, xRadius: radius, yRadius: radius)
                 BrandPalette.fill.setFill()
-                slotRect.fill()
-
-                if segment.fillFraction > 0, slotRect.width > 0 {
-                    let minSliver = min(slotRect.width, max(2, height * 0.5))
-                    let fillWidth = min(slotRect.width, max(minSliver, slotRect.width * CGFloat(segment.fillFraction)))
-                    let fillRect = NSRect(x: slotRect.minX, y: slotRect.minY, width: fillWidth, height: slotRect.height)
-                    segment.color.setFill()
-                    fillRect.fill()
-                }
-
-                if index < segments.count - 1 {
-                    let gapRect = NSRect(x: slotRect.maxX, y: slotRect.minY, width: Self.segmentGap, height: slotRect.height)
-                    BrandPalette.contentBackground.setFill()
-                    gapRect.fill()
-                }
+                track.fill()
+                guard segment.fillFraction > 0 else { continue }
+                let fillWidth = min(slot.width, max(height, slot.width * CGFloat(segment.fillFraction)))
+                let fillRect = NSRect(x: slot.minX, y: slot.minY, width: fillWidth, height: height)
+                NSGraphicsContext.saveGraphicsState()
+                track.addClip()
+                segment.color.setFill()
+                NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).fill()
+                NSGraphicsContext.restoreGraphicsState()
             }
-            NSGraphicsContext.restoreGraphicsState()
         }
     }
 

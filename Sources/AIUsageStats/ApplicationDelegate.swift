@@ -42,7 +42,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             button.image = StatusItemImage.appGlyph
             button.imagePosition = .imageOnly
             button.setAccessibilityLabel("Little Limits")
-            button.setAccessibilityHelp("Open account usage and remaining quota")
+            button.setAccessibilityHelp("See how much room you have left")
         }
         statusItem = item
         item.menu = statusMenu
@@ -176,10 +176,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 descriptions.append("\(name): \(fallback)\(remaining)% left on \(InterfaceFormatting.accountIdentity(profile)), "
                     + InterfaceFormatting.usageTitle(current.windowTitle) + others)
             } else if let lastKnown, let remaining, let profile = profiles.first(where: { $0.id == lastKnown.accountID }) {
-                descriptions.append("\(name): \(fallback)no current reading. Last known \(remaining)% left on \(InterfaceFormatting.accountIdentity(profile)), "
+                descriptions.append("\(name): \(fallback)no reading right now. Last known \(remaining)% left on \(InterfaceFormatting.accountIdentity(profile)), "
                     + InterfaceFormatting.usageTitle(lastKnown.windowTitle) + ". " + notCurrent.joined(separator: "; "))
             } else {
-                descriptions.append("\(name): \(fallback)no current reading. " + notCurrent.joined(separator: "; "))
+                descriptions.append("\(name): \(fallback)no reading right now. " + notCurrent.joined(separator: "; "))
             }
         }
         let stale = model.profiles.contains {
@@ -204,10 +204,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             displayedStatusSummary = summary
         }
         let marked = summary.isStale
-        let help = "Little Limits\n" + descriptions.joined(separator: "\n") + (marked ? "\nSome usage is stale or needs sign-in. Open for details." : "")
+        let help = "Little Limits\n" + descriptions.joined(separator: "\n") + (marked ? "\nSome readings are out of date or need sign-in. Open for details." : "")
         if statusItem?.button?.toolTip != help {
             statusItem?.button?.toolTip = help
-            statusItem?.button?.setAccessibilityValue(descriptions.joined(separator: ". ") + (marked ? ". Some usage is stale or needs sign-in." : ""))
+            statusItem?.button?.setAccessibilityValue(descriptions.joined(separator: ". ") + (marked ? ". Some readings are out of date or need sign-in." : ""))
         }
     }
 
@@ -215,9 +215,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         switch summary {
         case .available: nil
         case .authenticationRequired: "Sign-in required"
-        case .stale: "Stale"
-        case .inactive: "No active usage window"
-        case .unavailable, .unknown: "Unavailable"
+        case .stale: "Out of date"
+        case .inactive: "Not in use"
+        case .unavailable, .unknown: "No reading right now"
         }
     }
 
@@ -373,7 +373,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
     }
     @objc private func showAbout(_ sender: Any?) {
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationIcon: NSApp.applicationIconImage as Any])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationIcon: BrandArtwork.mascot as Any])
     }
     @objc private func showSettings(_ sender: Any?) {
         presentAccountsWindow(sender, presentation: .settings)
@@ -384,11 +384,11 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         let item = NSMenuItem(title: "Show in Menu Bar", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "Show in Menu Bar")
         submenu.autoenablesItems = false
-        let lowest = NSMenuItem(title: "Lowest per Provider", action: #selector(showLowestPerProvider(_:)), keyEquivalent: "")
+        let lowest = NSMenuItem(title: "Tightest Limit for Each Service", action: #selector(showLowestPerProvider(_:)), keyEquivalent: "")
         lowest.target = self
         lowest.state = model.menuBarAccountIDs == nil && !model.menuBarShowsUseFirst ? .on : .off
         submenu.addItem(lowest)
-        let useFirst = NSMenuItem(title: "Use First per Provider", action: #selector(showUseFirstPerProvider(_:)), keyEquivalent: "")
+        let useFirst = NSMenuItem(title: "Account to Use First", action: #selector(showUseFirstPerProvider(_:)), keyEquivalent: "")
         useFirst.target = self
         useFirst.state = model.menuBarShowsUseFirst ? .on : .off
         submenu.addItem(useFirst)
@@ -491,7 +491,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func rebuildStatusMenu() {
         statusMenu.removeAllItems()
-        statusItem?.button?.setAccessibilityHelp(model.profiles.isEmpty ? "Add an account or open settings" : "Open account usage and remaining quota")
+        statusItem?.button?.setAccessibilityHelp(model.profiles.isEmpty ? "Add an account or open settings" : "See how much room you have left")
         guard accountsLoaded else {
             statusMenu.addItem(UsageMenu.progress("Loading Accounts…"))
             statusMenu.addItem(.separator())
@@ -501,13 +501,13 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if model.hasAccountLoadFailure {
             statusMenu.addItem(UsageMenu.stateLine("Accounts could not be loaded", detail: model.message,
                                                    target: self, action: #selector(showAccounts(_:))))
-            statusMenu.addItem(command(title: "Retry Loading Accounts", action: #selector(reloadAccounts(_:))))
+            statusMenu.addItem(command(title: "Try Again", action: #selector(reloadAccounts(_:))))
             statusMenu.addItem(.separator())
             appendApplicationCommands(includeRefresh: false)
             return
         }
         if model.isDemo {
-            statusMenu.addItem(.sectionHeader(title: "Demo · Fictional accounts and balances"))
+            statusMenu.addItem(.sectionHeader(title: "Demo · Made-up accounts and balances"))
             statusMenu.addItem(.separator())
         }
         let now = Date()
@@ -530,8 +530,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         if model.isChangingAccounts { statusMenu.addItem(UsageMenu.progress("Saving account…")) }
         if !model.profiles.isEmpty, !model.isDemo, SMAppService.mainApp.status != .enabled {
-            statusMenu.addItem(UsageMenu.stateLine("Starts only when opened. Turn on Launch at login…",
-                                                   detail: "After a restart Little Limits stays closed and its readings go stale until it is opened.",
+            statusMenu.addItem(UsageMenu.stateLine("Open Little Limits when I log in…",
+                                                   detail: "After a restart, Little Limits stays closed until you open it. You can change that in Settings.",
                                                    target: self, action: #selector(showSettings(_:))))
         }
         if !model.profiles.isEmpty { statusMenu.addItem(menuBarAccountsItem()) }
@@ -730,7 +730,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             menu.addItem(command(title: "Add Claude Account…", action: #selector(addClaudeAccount(_:))))
             menu.addItem(command(title: "Add Codex Account…", action: #selector(addCodexAccount(_:))))
             if model.allowsGoogleAccounts {
-                menu.addItem(command(title: "Add Google Account…", action: #selector(addGoogleAccount(_:))))
+                menu.addItem(command(title: "Add Antigravity (Google) Account…", action: #selector(addGoogleAccount(_:))))
             }
             menu.addItem(.separator())
         }
