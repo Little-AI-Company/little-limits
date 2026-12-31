@@ -16,26 +16,24 @@ The built-in image generator made the gauge, small gauge, waving mascot and blan
 - `plush-mascot.png` is the waving character, 512 px in the app.
 - `gauge-head-blank.png` is the loading face, 384 px in the app. The Models page draws the eyes and coral needle. Reduce Motion holds the needle at the low end.
 
-The banner, social preview, lockups, character sheet, wave and concepts show earlier designs. The wordmark is raster art. Crop or scale the lockup or banner to reuse the lettering.
+The banner, social preview, lockups and wave artwork now use the plush gauge character and icons on Storybook cream (#FFF8EC) and Starry Night (#171324) grounds. The wordmark is raster art. Crop or scale the lockup or banner to reuse the lettering.
 
-## Website and earlier artwork
+## Website and branding artwork
 
 | Name | Hex | Use |
 | --- | --- | --- |
-| Paper | #FBFAF7 | Light ground: banner, website, the thin line round the figure |
-| Night | #1E1E1E | Dark ground: dark lockup, website dark mode |
-| Butter accent | #F4DC8A | Website buttons and the gauge arc |
-| Accent ink | #7A5600 | Website links and focus on Paper (6.4:1) |
-| Ink | #0B0B0B | Words on Paper |
-| Off-white | #F4F1EA | Words on Night |
+| Storybook cream | #FFF8EC | Light ground: banner, light lockup, Paper icon |
+| Starry Night | #171324 | Dark ground: dark lockup, Night icon |
+| Plum ink | #352C42 | Words on light ground |
+| Cream ink | #F7F1E5 | Words on dark ground |
 
 | File | What it is |
 | --- | --- |
-| `character/wave.png` | The whole character waving on its honey circle on Paper |
-| `banner.png` | README banner, 1536 x 768: the November 2 character waving on its butter circle, with the words below |
+| `character/wave.png` | Waving plush mascot with transparent background (`plush-mascot.png`) |
+| `banner.png` | README banner, 1536 x 768: waving plush mascot on a warm butter halo over #FFF8EC, with the wordmark and tagline below |
 | `social-preview.png` | 1280 x 640 copy of the banner, for GitHub and link previews |
-| `lockup/lockup-light.png`, `lockup-dark.png` | The November 2 icon drawing on its butter circle and the wordmark, 2000 x 500, on Paper and on Night |
-| `concepts/` | The five first-round concepts. The owner chose the gauge with the needle low |
+| `lockup/lockup-light.png`, `lockup-dark.png` | Plush Paper and Night app icons beside the wordmark, 2000 x 500 |
+| `concepts/` | Historical first-round concepts |
 
 ## Earlier designs
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/banner.png" alt="little limits: Claude and Codex limits, in your Mac's menu bar" width="880">
+  <img src="assets/branding/banner.png" alt="little limits: Claude, Codex, and Antigravity limits, in your Mac's menu bar" width="880">
 </p>
 
 # Little Limits
