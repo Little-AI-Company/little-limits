@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 import UsageHistory
 
 public struct ActivityDayBucket: Sendable, Equatable {
@@ -118,11 +119,6 @@ public enum UsageTrendQuery {
 
     public static func fetchActivityTrends(_ db: Database, since: Date?, now: Date, provider: String?,
                                            calendar: Calendar) throws -> ActivityTrendReport {
-        struct DayKey: Hashable {
-            let date: Date
-            let provider: String
-            let model: String
-        }
         struct DayTotals {
             var responses = 0
             var outputTokens = 0
@@ -134,17 +130,17 @@ public enum UsageTrendQuery {
             var outputTokens = 0
             var shellCommands = 0
         }
-        struct SessionKey: Hashable {
-            let provider: String
-            let sessionID: String
-        }
 
-        var dayBuckets: [DayKey: DayTotals] = [:]
+        var calendarCache = LocalCalendarCache(calendar: calendar)
+        var providers = SmallStringInterner()
+        var models = ProviderModelInterner()
+        var sessions = SessionByteSet()
+        var programs = ByteStringTable()
+
+        var dayBuckets: [UInt64: DayTotals] = [:]
         var hourBuckets = Array(repeating: HourTotals(), count: 24)
-        var activeDays = Set<Date>()
-        var sessions = Set<SessionKey>()
-        var programCounts: [String: Int] = [:]
-        var programCountsByProvider: [String: [String: Int]] = [:]
+        var programCounts: [Int] = []
+        var programCountsByProvider: [[Int: Int]] = []
 
         var totalResponses = 0
         var totalOutputTokens = 0
@@ -152,115 +148,161 @@ public enum UsageTrendQuery {
         var totalShellCommands = 0
         var succeededShellCommands = 0
         var knownSuccessShellCommands = 0
-        var earliestDate: Date?
-        var latestDate: Date?
+        var earliestTS: SQLiteFastDate.ParsedTimestamp?
+        var latestTS: SQLiteFastDate.ParsedTimestamp?
 
-        func recordTimestamp(_ date: Date) {
-            if earliestDate.map({ date < $0 }) ?? true { earliestDate = date }
-            if latestDate.map({ date > $0 }) ?? true { latestDate = date }
+        @inline(__always)
+        func recordTimestamp(_ ts: SQLiteFastDate.ParsedTimestamp) {
+            if let earliest = earliestTS {
+                if ts.isEarlierThan(earliest) { earliestTS = ts }
+            } else {
+                earliestTS = ts
+            }
+            if let latest = latestTS {
+                if ts.isLaterThan(latest) { latestTS = ts }
+            } else {
+                latestTS = ts
+            }
         }
 
-        var responseClauses: [String] = []
-        var responseArgs: [any DatabaseValueConvertible] = []
-        if let since {
-            responseClauses.append("completedAt >= ?")
-            responseArgs.append(since)
-        }
-        if let provider {
-            responseClauses.append("provider = ?")
-            responseArgs.append(provider)
-        }
-        let responseWhere = responseClauses.isEmpty ? "" : "WHERE " + responseClauses.joined(separator: " AND ")
-        let responseCursor = try Row.fetchCursor(
-            db,
-            sql: """
+        do {
+            var clauses: [String] = []
+            var args: [any DatabaseValueConvertible] = []
+            if let provider {
+                clauses.append("provider = ?")
+                args.append(provider)
+            }
+            if let since {
+                clauses.append("completedAt >= ?")
+                args.append(since)
+            }
+            let whereClause = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+            let statement = try db.makeStatement(sql: """
                 SELECT provider, model, sessionID, completedAt, outputTokens, thinkingTokens
                 FROM modelResponse
-                \(responseWhere)
-                """,
-            arguments: StatementArguments(responseArgs))
-        while let row = try responseCursor.next() {
-            let rowProvider: String = row[0]
-            let model: String = row[1]
-            let sessionID: String = row[2]
-            let completedAt: Date = row[3]
-            let output = max(0, (row[4] as Int?) ?? 0)
-            let thinking = max(0, (row[5] as Int?) ?? 0)
+                \(whereClause)
+                """)
+            if !args.isEmpty { try statement.setArguments(StatementArguments(args)) }
+            let sqlite = statement.sqliteStatement
+            defer { sqlite3_reset(sqlite) }
 
-            let day = calendar.startOfDay(for: completedAt)
-            let hour = calendar.component(.hour, from: completedAt)
+            while true {
+                let rc = sqlite3_step(sqlite)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else {
+                    throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
+                }
 
-            totalResponses += 1
-            totalOutputTokens += output
-            totalThinkingTokens += thinking
-            activeDays.insert(day)
-            sessions.insert(SessionKey(provider: rowProvider, sessionID: sessionID))
-            recordTimestamp(completedAt)
+                guard let ts = SQLiteFastDate.parseTimestamp(sqlite, column: 3) else { continue }
+                let providerIdx = providers.index(sqlite: sqlite, column: 0)
+                let modelIdx = models.index(providerIdx: providerIdx, sqlite: sqlite, column: 1)
 
-            let key = DayKey(date: day, provider: rowProvider, model: model)
-            var totals = dayBuckets[key] ?? DayTotals()
-            totals.responses += 1
-            totals.outputTokens += output
-            totals.thinkingTokens += thinking
-            dayBuckets[key] = totals
+                if let sessionPtr = sqlite3_column_text(sqlite, 2) {
+                    let sessionLen = Int(sqlite3_column_bytes(sqlite, 2))
+                    sessions.insert(providerIdx: providerIdx, ptr: sessionPtr, length: sessionLen)
+                } else {
+                    sessions.insertEmpty(providerIdx: providerIdx)
+                }
 
-            if (0..<24).contains(hour) {
-                hourBuckets[hour].responses += 1
-                hourBuckets[hour].outputTokens += output
+                let output = sqlite3_column_type(sqlite, 4) != SQLITE_NULL
+                    ? max(0, Int(sqlite3_column_int64(sqlite, 4))) : 0
+                let thinking = sqlite3_column_type(sqlite, 5) != SQLITE_NULL
+                    ? max(0, Int(sqlite3_column_int64(sqlite, 5))) : 0
+
+                let (dayIdx, hour) = calendarCache.dayAndHour(for: ts)
+
+                totalResponses += 1
+                totalOutputTokens += output
+                totalThinkingTokens += thinking
+                recordTimestamp(ts)
+
+                let packedKey = (UInt64(UInt32(bitPattern: dayIdx)) << 32) | UInt64(UInt32(bitPattern: modelIdx))
+                var totals = dayBuckets[packedKey] ?? DayTotals()
+                totals.responses += 1
+                totals.outputTokens += output
+                totals.thinkingTokens += thinking
+                dayBuckets[packedKey] = totals
+
+                if hour >= 0 && hour < 24 {
+                    hourBuckets[hour].responses += 1
+                    hourBuckets[hour].outputTokens += output
+                }
             }
         }
 
-        var commandClauses: [String] = []
-        var commandArgs: [any DatabaseValueConvertible] = []
-        if let since {
-            commandClauses.append("executedAt >= ?")
-            commandArgs.append(since)
-        }
-        if let provider {
-            commandClauses.append("provider = ?")
-            commandArgs.append(provider)
-        }
-        let commandWhere = commandClauses.isEmpty ? "" : "WHERE " + commandClauses.joined(separator: " AND ")
-        let commandCursor = try Row.fetchCursor(
-            db,
-            sql: """
+        do {
+            var clauses: [String] = []
+            var args: [any DatabaseValueConvertible] = []
+            if let provider {
+                clauses.append("provider = ?")
+                args.append(provider)
+            }
+            if let since {
+                clauses.append("executedAt >= ?")
+                args.append(since)
+            }
+            let whereClause = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+            let statement = try db.makeStatement(sql: """
                 SELECT provider, model, sessionID, executedAt, succeeded, programSequence
                 FROM shellCommand
-                \(commandWhere)
-                """,
-            arguments: StatementArguments(commandArgs))
-        while let row = try commandCursor.next() {
-            let rowProvider: String = row[0]
-            let model: String = row[1]
-            let sessionID: String = row[2]
-            let executedAt: Date = row[3]
-            let succeeded: Bool? = row[4]
-            let sequence: String = row[5]
+                \(whereClause)
+                """)
+            if !args.isEmpty { try statement.setArguments(StatementArguments(args)) }
+            let sqlite = statement.sqliteStatement
+            defer { sqlite3_reset(sqlite) }
 
-            let day = calendar.startOfDay(for: executedAt)
-            let hour = calendar.component(.hour, from: executedAt)
+            while true {
+                let rc = sqlite3_step(sqlite)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else {
+                    throw DatabaseError(resultCode: ResultCode(rawValue: rc), message: db.lastErrorMessage)
+                }
 
-            totalShellCommands += 1
-            if let succeeded {
-                knownSuccessShellCommands += 1
-                if succeeded { succeededShellCommands += 1 }
-            }
-            activeDays.insert(day)
-            sessions.insert(SessionKey(provider: rowProvider, sessionID: sessionID))
-            recordTimestamp(executedAt)
+                guard let ts = SQLiteFastDate.parseTimestamp(sqlite, column: 3) else { continue }
+                let providerIdx = providers.index(sqlite: sqlite, column: 0)
+                let modelIdx = models.index(providerIdx: providerIdx, sqlite: sqlite, column: 1)
 
-            let key = DayKey(date: day, provider: rowProvider, model: model)
-            var totals = dayBuckets[key] ?? DayTotals()
-            totals.shellCommands += 1
-            dayBuckets[key] = totals
+                if let sessionPtr = sqlite3_column_text(sqlite, 2) {
+                    let sessionLen = Int(sqlite3_column_bytes(sqlite, 2))
+                    sessions.insert(providerIdx: providerIdx, ptr: sessionPtr, length: sessionLen)
+                } else {
+                    sessions.insertEmpty(providerIdx: providerIdx)
+                }
 
-            if (0..<24).contains(hour) {
-                hourBuckets[hour].shellCommands += 1
-            }
+                totalShellCommands += 1
+                if sqlite3_column_type(sqlite, 4) != SQLITE_NULL {
+                    knownSuccessShellCommands += 1
+                    if sqlite3_column_int64(sqlite, 4) != 0 {
+                        succeededShellCommands += 1
+                    }
+                }
 
-            if let program = primaryProgram(from: sequence) {
-                programCounts[program, default: 0] += 1
-                programCountsByProvider[rowProvider, default: [:]][program, default: 0] += 1
+                let (dayIdx, hour) = calendarCache.dayAndHour(for: ts)
+                recordTimestamp(ts)
+
+                let packedKey = (UInt64(UInt32(bitPattern: dayIdx)) << 32) | UInt64(UInt32(bitPattern: modelIdx))
+                var totals = dayBuckets[packedKey] ?? DayTotals()
+                totals.shellCommands += 1
+                dayBuckets[packedKey] = totals
+
+                if hour >= 0 && hour < 24 {
+                    hourBuckets[hour].shellCommands += 1
+                }
+
+                if let seqPtr = sqlite3_column_text(sqlite, 5) {
+                    let seqLen = Int(sqlite3_column_bytes(sqlite, 5))
+                    if let (pStart, pLen) = primaryProgramBytes(seqPtr, seqLen) {
+                        let progIdx = programs.index(ptr: seqPtr.advanced(by: pStart), length: pLen)
+                        if progIdx == programCounts.count {
+                            programCounts.append(0)
+                        }
+                        programCounts[progIdx] += 1
+                        while programCountsByProvider.count <= Int(providerIdx) {
+                            programCountsByProvider.append([:])
+                        }
+                        programCountsByProvider[Int(providerIdx)][progIdx, default: 0] += 1
+                    }
+                }
             }
         }
 
@@ -269,11 +311,14 @@ public enum UsageTrendQuery {
             let span = now.timeIntervalSince(since)
             if span > 0 {
                 let priorStart = since.addingTimeInterval(-span)
-                var priorArgs: [any DatabaseValueConvertible] = [priorStart, since]
-                var priorSQL = "SELECT COUNT(*) FROM modelResponse WHERE completedAt >= ? AND completedAt < ?"
+                var priorArgs: [any DatabaseValueConvertible] = []
+                var priorSQL: String
                 if let provider {
-                    priorSQL += " AND provider = ?"
-                    priorArgs.append(provider)
+                    priorSQL = "SELECT COUNT(*) FROM modelResponse WHERE provider = ? AND completedAt >= ? AND completedAt < ?"
+                    priorArgs = [provider, priorStart, since]
+                } else {
+                    priorSQL = "SELECT COUNT(*) FROM modelResponse WHERE completedAt >= ? AND completedAt < ?"
+                    priorArgs = [priorStart, since]
                 }
                 priorResponses = try Int.fetchOne(db, sql: priorSQL, arguments: StatementArguments(priorArgs)) ?? 0
             } else {
@@ -283,11 +328,17 @@ public enum UsageTrendQuery {
             priorResponses = nil
         }
 
-        let sortedDaily = dayBuckets.map { key, totals in
-            ActivityDayBucket(
-                date: key.date,
-                provider: key.provider,
-                model: key.model,
+        let dayDates = calendarCache.dayDates
+        let providerStrings = providers.strings
+        let modelEntries = models.entries
+        let sortedDaily = dayBuckets.map { packedKey, totals in
+            let dayIdx = Int(Int32(bitPattern: UInt32(packedKey >> 32)))
+            let modelIdx = Int(Int32(bitPattern: UInt32(truncatingIfNeeded: packedKey)))
+            let entry = modelEntries[modelIdx]
+            return ActivityDayBucket(
+                date: dayDates[dayIdx],
+                provider: providerStrings[Int(entry.providerIdx)],
+                model: entry.model,
                 responses: totals.responses,
                 outputTokens: totals.outputTokens,
                 thinkingTokens: totals.thinkingTokens,
@@ -306,20 +357,23 @@ public enum UsageTrendQuery {
                 shellCommands: totals.shellCommands)
         }
 
-        let topPrograms = programCounts.map { TopShellProgram(program: $0.key, count: $0.value) }
-            .sorted { lhs, rhs in
+        let programStrings = programs.strings
+        let topPrograms = programCounts.enumerated().map { idx, count in
+            TopShellProgram(program: programStrings[idx], count: count)
+        }.sorted { lhs, rhs in
+            if lhs.count != rhs.count { return lhs.count > rhs.count }
+            return lhs.program < rhs.program
+        }.prefix(8)
+
+        var topByProvider: [String: [TopShellProgram]] = [:]
+        for (pIdx, counts) in programCountsByProvider.enumerated() where !counts.isEmpty {
+            let provName = providerStrings[pIdx]
+            topByProvider[provName] = Array(counts.map { progIdx, count in
+                TopShellProgram(program: programStrings[progIdx], count: count)
+            }.sorted { lhs, rhs in
                 if lhs.count != rhs.count { return lhs.count > rhs.count }
                 return lhs.program < rhs.program
-            }
-            .prefix(8)
-
-        let topByProvider = programCountsByProvider.mapValues { counts in
-            Array(counts.map { TopShellProgram(program: $0.key, count: $0.value) }
-                .sorted { lhs, rhs in
-                    if lhs.count != rhs.count { return lhs.count > rhs.count }
-                    return lhs.program < rhs.program
-                }
-                .prefix(8))
+            }.prefix(8))
         }
 
         let summary = ActivitySummary(
@@ -327,7 +381,7 @@ public enum UsageTrendQuery {
             priorResponses: priorResponses,
             outputTokens: totalOutputTokens,
             thinkingTokens: totalThinkingTokens,
-            activeDays: activeDays.count,
+            activeDays: dayDates.count,
             sessions: sessions.count,
             shellCommands: totalShellCommands,
             succeededShellCommands: succeededShellCommands,
@@ -339,56 +393,386 @@ public enum UsageTrendQuery {
             hourlyBuckets: hourly,
             topPrograms: Array(topPrograms),
             topProgramsByProvider: topByProvider,
-            earliestDate: earliestDate,
-            latestDate: latestDate)
+            earliestDate: earliestTS.map { Date(timeIntervalSince1970: $0.timeIntervalSince1970) },
+            latestDate: latestTS.map { Date(timeIntervalSince1970: $0.timeIntervalSince1970) })
     }
 
-    private static func primaryProgram(from sequence: String) -> String? {
-        let trimmed = sequence.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        for segment in splitCommandSegments(trimmed) {
-            let cleaned = stripRedirectionMarkers(segment)
-            guard !cleaned.isEmpty, cleaned != "<other>" else { continue }
-            return cleaned
+    @inline(__always)
+    private static func isASCIIWhitespace(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C
+    }
+
+    private static func primaryProgramBytes(_ ptr: UnsafePointer<UInt8>, _ length: Int) -> (Int, Int)? {
+        var start = 0
+        var end = length
+        while start < end && isASCIIWhitespace(ptr[start]) { start += 1 }
+        while end > start && isASCIIWhitespace(ptr[end - 1]) { end -= 1 }
+        guard start < end else { return nil }
+
+        var pos = start
+        while pos < end {
+            var segEnd = end
+            var nextPos = end
+            var i = pos
+            while i < end {
+                let b = ptr[i]
+                if b == 0x3B && i + 1 < end && ptr[i + 1] == 0x20 {
+                    segEnd = i
+                    nextPos = i + 2
+                    break
+                }
+                if b == 0x20 && i + 2 < end {
+                    let b1 = ptr[i + 1]
+                    if b1 == 0x7C {
+                        if ptr[i + 2] == 0x20 {
+                            segEnd = i
+                            nextPos = i + 3
+                            break
+                        }
+                        if b1 == 0x7C && ptr[i + 2] == 0x7C && i + 3 < end && ptr[i + 3] == 0x20 {
+                            segEnd = i
+                            nextPos = i + 4
+                            break
+                        }
+                    } else if b1 == 0x26 {
+                        if ptr[i + 2] == 0x20 {
+                            segEnd = i
+                            nextPos = i + 3
+                            break
+                        }
+                        if ptr[i + 2] == 0x26 && i + 3 < end && ptr[i + 3] == 0x20 {
+                            segEnd = i
+                            nextPos = i + 4
+                            break
+                        }
+                    }
+                }
+                i += 1
+            }
+
+            var s = pos
+            var e = segEnd
+            while s < e && isASCIIWhitespace(ptr[s]) { s += 1 }
+            while e > s && isASCIIWhitespace(ptr[e - 1]) { e -= 1 }
+
+            var changed = true
+            while changed {
+                changed = false
+                if e - s >= 10 && memcmp(ptr.advanced(by: e - 10), " <<heredoc", 10) == 0 {
+                    e -= 10
+                    while e > s && isASCIIWhitespace(ptr[e - 1]) { e -= 1 }
+                    changed = true
+                } else if e - s >= 10 && memcmp(ptr.advanced(by: e - 10), " <<<string", 10) == 0 {
+                    e -= 10
+                    while e > s && isASCIIWhitespace(ptr[e - 1]) { e -= 1 }
+                    changed = true
+                }
+            }
+
+            let len = e - s
+            if len > 0 && !(len == 7 && memcmp(ptr.advanced(by: s), "<other>", 7) == 0) {
+                return (s, len)
+            }
+            pos = nextPos
         }
         return nil
     }
+}
 
-    private static func splitCommandSegments(_ sequence: String) -> [String] {
-        let separators = [" && ", " || ", "; ", " | ", " & "]
-        var segments: [String] = []
-        var remaining = sequence[...]
-        while !remaining.isEmpty {
-            var earliestRange: Range<Substring.Index>?
-            for separator in separators {
-                if let range = remaining.range(of: separator) {
-                    if earliestRange == nil || range.lowerBound < earliestRange!.lowerBound {
-                        earliestRange = range
-                    }
-                }
-            }
-            if let range = earliestRange {
-                segments.append(String(remaining[..<range.lowerBound]))
-                remaining = remaining[range.upperBound...]
-            } else {
-                segments.append(String(remaining))
-                break
-            }
-        }
-        return segments
+private struct LocalCalendarCache {
+    private struct SlotEntry {
+        let hourStart: Int64
+        let hourEnd: Int64
+        let dayIndex: Int32
+        let hour: Int
     }
 
-    private static func stripRedirectionMarkers(_ segment: String) -> String {
-        var text = segment.trimmingCharacters(in: .whitespacesAndNewlines)
-        var changed = true
-        while changed {
-            changed = false
-            for suffix in [" <<heredoc", " <<<string"] where text.hasSuffix(suffix) {
-                text = String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                changed = true
+    private let calendar: Calendar
+    private var slots: [Int64: SlotEntry] = [:]
+    private var dayIndexByEpoch: [Int64: Int32] = [:]
+    var dayDates: [Date] = []
+    private var lastHourStart: Int64 = Int64.max
+    private var lastHourEnd: Int64 = Int64.min
+    private var lastDayIndex: Int32 = 0
+    private var lastHour: Int = 0
+
+    init(calendar: Calendar) {
+        self.calendar = calendar
+    }
+
+    @inline(__always)
+    mutating func dayAndHour(for ts: SQLiteFastDate.ParsedTimestamp) -> (Int32, Int) {
+        let sec = ts.fraction < 0 ? ts.wholeSeconds - 1 : ts.wholeSeconds
+        if sec >= lastHourStart && sec < lastHourEnd {
+            return (lastDayIndex, lastHour)
+        }
+        let slot = sec >= 0 ? sec / 900 : (sec - 899) / 900
+        if let entry = slots[slot] {
+            lastHourStart = entry.hourStart
+            lastHourEnd = entry.hourEnd
+            lastDayIndex = entry.dayIndex
+            lastHour = entry.hour
+            return (entry.dayIndex, entry.hour)
+        }
+        return resolveSlow(sec: sec, slot: slot)
+    }
+
+    private mutating func resolveSlow(sec: Int64, slot: Int64) -> (Int32, Int) {
+        let date = Date(timeIntervalSince1970: Double(sec))
+        let dayStart = calendar.startOfDay(for: date)
+        let hour = calendar.component(.hour, from: date)
+        let dayEpoch = Int64(dayStart.timeIntervalSince1970.rounded())
+        let dayIndex: Int32
+        if let existing = dayIndexByEpoch[dayEpoch] {
+            dayIndex = existing
+        } else {
+            dayIndex = Int32(dayDates.count)
+            dayIndexByEpoch[dayEpoch] = dayIndex
+            dayDates.append(dayStart)
+        }
+        if let interval = calendar.dateInterval(of: .hour, for: date) {
+            let iStart = Int64(interval.start.timeIntervalSince1970.rounded(.down))
+            let iEnd = Int64(interval.end.timeIntervalSince1970.rounded(.down))
+            let slotStart = slot * 900
+            let slotEnd = slotStart + 900
+            if iStart <= slotStart && slotEnd <= iEnd {
+                slots[slot] = SlotEntry(hourStart: iStart, hourEnd: iEnd, dayIndex: dayIndex, hour: hour)
+                lastHourStart = iStart
+                lastHourEnd = iEnd
+                lastDayIndex = dayIndex
+                lastHour = hour
             }
         }
-        return text
+        return (dayIndex, hour)
+    }
+}
+
+private struct SmallStringInterner {
+    var strings: [String] = []
+    private var bytesList: [[UInt8]] = []
+    private var lastIndex: Int32 = -1
+
+    mutating func index(sqlite: SQLiteStatement, column: Int32) -> Int32 {
+        guard let ptr = sqlite3_column_text(sqlite, column) else {
+            return emptyIndex()
+        }
+        let len = Int(sqlite3_column_bytes(sqlite, column))
+        if lastIndex >= 0, equalsBytes(ptr, len, bytesList[Int(lastIndex)]) {
+            return lastIndex
+        }
+        for i in bytesList.indices where equalsBytes(ptr, len, bytesList[i]) {
+            lastIndex = Int32(i)
+            return Int32(i)
+        }
+        let bytes = Array(UnsafeBufferPointer(start: ptr, count: len))
+        let idx = Int32(strings.count)
+        bytesList.append(bytes)
+        strings.append(String(decoding: bytes, as: UTF8.self))
+        lastIndex = idx
+        return idx
+    }
+
+    private mutating func emptyIndex() -> Int32 {
+        for i in bytesList.indices where bytesList[i].isEmpty {
+            lastIndex = Int32(i)
+            return Int32(i)
+        }
+        let idx = Int32(strings.count)
+        bytesList.append([])
+        strings.append("")
+        lastIndex = idx
+        return idx
+    }
+
+    @inline(__always)
+    private func equalsBytes(_ ptr: UnsafePointer<UInt8>, _ len: Int, _ buf: [UInt8]) -> Bool {
+        guard len == buf.count else { return false }
+        if len == 0 { return true }
+        return buf.withUnsafeBufferPointer { memcmp(ptr, $0.baseAddress!, len) == 0 }
+    }
+}
+
+private struct ProviderModelInterner {
+    struct Entry {
+        let providerIdx: Int32
+        let model: String
+        let modelBytes: [UInt8]
+    }
+
+    var entries: [Entry] = []
+    private var lastIndex: Int32 = -1
+
+    mutating func index(providerIdx: Int32, sqlite: SQLiteStatement, column: Int32) -> Int32 {
+        guard let ptr = sqlite3_column_text(sqlite, column) else {
+            for i in entries.indices where entries[i].providerIdx == providerIdx && entries[i].modelBytes.isEmpty {
+                lastIndex = Int32(i)
+                return Int32(i)
+            }
+            let idx = Int32(entries.count)
+            entries.append(Entry(providerIdx: providerIdx, model: "", modelBytes: []))
+            lastIndex = idx
+            return idx
+        }
+        let len = Int(sqlite3_column_bytes(sqlite, column))
+        if lastIndex >= 0 {
+            let last = entries[Int(lastIndex)]
+            if last.providerIdx == providerIdx && equalsBytes(ptr, len, last.modelBytes) {
+                return lastIndex
+            }
+        }
+        for i in entries.indices where entries[i].providerIdx == providerIdx && equalsBytes(ptr, len, entries[i].modelBytes) {
+            lastIndex = Int32(i)
+            return Int32(i)
+        }
+        let bytes = Array(UnsafeBufferPointer(start: ptr, count: len))
+        let idx = Int32(entries.count)
+        entries.append(Entry(providerIdx: providerIdx, model: String(decoding: bytes, as: UTF8.self), modelBytes: bytes))
+        lastIndex = idx
+        return idx
+    }
+
+    @inline(__always)
+    private func equalsBytes(_ ptr: UnsafePointer<UInt8>, _ len: Int, _ buf: [UInt8]) -> Bool {
+        guard len == buf.count else { return false }
+        if len == 0 { return true }
+        return buf.withUnsafeBufferPointer { memcmp(ptr, $0.baseAddress!, len) == 0 }
+    }
+}
+
+private struct SessionByteSet {
+    private struct Slot {
+        var hash: UInt64 = 0
+        var providerIdx: Int32 = -1
+        var offset: Int32 = 0
+        var length: Int32 = 0
+    }
+
+    private var arena: [UInt8] = []
+    private var slots: [Slot] = Array(repeating: Slot(), count: 1024)
+    private var mask: Int = 1023
+    private(set) var count: Int = 0
+    private var lastProvider: Int32 = -1
+    private var lastBytes: [UInt8] = []
+    private var hasLast = false
+
+    mutating func insert(providerIdx: Int32, ptr: UnsafePointer<UInt8>, length: Int) {
+        if hasLast && lastProvider == providerIdx && lastBytes.count == length {
+            if length == 0 || lastBytes.withUnsafeBufferPointer({ memcmp(ptr, $0.baseAddress!, length) == 0 }) {
+                return
+            }
+        }
+        lastProvider = providerIdx
+        lastBytes.removeAll(keepingCapacity: true)
+        lastBytes.append(contentsOf: UnsafeBufferPointer(start: ptr, count: length))
+        hasLast = true
+
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325 ^ UInt64(bitPattern: Int64(providerIdx))
+        hash &*= 0x0000_0100_0000_01b3
+        for i in 0..<length {
+            hash ^= UInt64(ptr[i])
+            hash &*= 0x0000_0100_0000_01b3
+        }
+        if (count + 1) * 10 >= slots.count * 7 {
+            rehash()
+        }
+        var idx = Int(truncatingIfNeeded: hash) & mask
+        while true {
+            let slot = slots[idx]
+            if slot.providerIdx < 0 {
+                let offset = Int32(arena.count)
+                arena.append(contentsOf: UnsafeBufferPointer(start: ptr, count: length))
+                slots[idx] = Slot(hash: hash, providerIdx: providerIdx, offset: offset, length: Int32(length))
+                count += 1
+                return
+            }
+            if slot.hash == hash && slot.providerIdx == providerIdx && Int(slot.length) == length {
+                let matches = length == 0 || arena.withUnsafeBufferPointer { buf in
+                    memcmp(ptr, buf.baseAddress!.advanced(by: Int(slot.offset)), length) == 0
+                }
+                if matches { return }
+            }
+            idx = (idx + 1) & mask
+        }
+    }
+
+    mutating func insertEmpty(providerIdx: Int32) {
+        var dummy: UInt8 = 0
+        withUnsafePointer(to: &dummy) { ptr in
+            insert(providerIdx: providerIdx, ptr: ptr, length: 0)
+        }
+    }
+
+    private mutating func rehash() {
+        let newCap = slots.count * 2
+        let newMask = newCap - 1
+        var newSlots = Array(repeating: Slot(), count: newCap)
+        for slot in slots where slot.providerIdx >= 0 {
+            var idx = Int(truncatingIfNeeded: slot.hash) & newMask
+            while newSlots[idx].providerIdx >= 0 { idx = (idx + 1) & newMask }
+            newSlots[idx] = slot
+        }
+        slots = newSlots
+        mask = newMask
+    }
+}
+
+private struct ByteStringTable {
+    private struct Slot {
+        var hash: UInt64 = 0
+        var valueIndex: Int32 = -1
+        var offset: Int32 = 0
+        var length: Int32 = 0
+    }
+
+    var strings: [String] = []
+    private var arena: [UInt8] = []
+    private var slots: [Slot] = Array(repeating: Slot(), count: 256)
+    private var mask: Int = 255
+    private var count: Int = 0
+
+    mutating func index(ptr: UnsafePointer<UInt8>, length: Int) -> Int {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for i in 0..<length {
+            hash ^= UInt64(ptr[i])
+            hash &*= 0x0000_0100_0000_01b3
+        }
+        if (count + 1) * 10 >= slots.count * 7 {
+            rehash()
+        }
+        var idx = Int(truncatingIfNeeded: hash) & mask
+        while true {
+            let slot = slots[idx]
+            if slot.valueIndex < 0 {
+                let offset = Int32(arena.count)
+                let buf = UnsafeBufferPointer(start: ptr, count: length)
+                arena.append(contentsOf: buf)
+                let valueIndex = Int32(strings.count)
+                strings.append(String(decoding: buf, as: UTF8.self))
+                slots[idx] = Slot(hash: hash, valueIndex: valueIndex, offset: offset, length: Int32(length))
+                count += 1
+                return Int(valueIndex)
+            }
+            if slot.hash == hash && Int(slot.length) == length {
+                let matches = length == 0 || arena.withUnsafeBufferPointer { buf in
+                    memcmp(ptr, buf.baseAddress!.advanced(by: Int(slot.offset)), length) == 0
+                }
+                if matches { return Int(slot.valueIndex) }
+            }
+            idx = (idx + 1) & mask
+        }
+    }
+
+    private mutating func rehash() {
+        let newCap = slots.count * 2
+        let newMask = newCap - 1
+        var newSlots = Array(repeating: Slot(), count: newCap)
+        for slot in slots where slot.valueIndex >= 0 {
+            var idx = Int(truncatingIfNeeded: slot.hash) & newMask
+            while newSlots[idx].valueIndex >= 0 { idx = (idx + 1) & newMask }
+            newSlots[idx] = slot
+        }
+        slots = newSlots
+        mask = newMask
     }
 }
 

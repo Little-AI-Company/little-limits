@@ -9,7 +9,13 @@ public final class HistoryDatabase: Sendable {
     public init(url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        pool = try DatabasePool(path: url.path)
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA temp_store = MEMORY")
+            try db.execute(sql: "PRAGMA cache_size = -32000")
+            try db.execute(sql: "PRAGMA mmap_size = 268435456")
+        }
+        pool = try DatabasePool(path: url.path, configuration: configuration)
         try Self.migrator.migrate(pool)
         let salt = try pool.read { db in try Data.fetchOne(db, sql: "SELECT value FROM projectKeySalt") }
         guard let salt else { throw DatabaseError(message: "The usage history database has no project key salt.") }
@@ -138,6 +144,28 @@ public final class HistoryDatabase: Sendable {
                 index: "shellCommandExecutedAt",
                 on: ShellCommandRecord.databaseTableName,
                 columns: ["executedAt"],
+                ifNotExists: true)
+        }
+        migrator.registerMigration("v7-query-indexes") { db in
+            try db.create(
+                index: "quotaReadingAccountObserved",
+                on: QuotaReading.databaseTableName,
+                columns: ["accountID", "observedAt"],
+                ifNotExists: true)
+            try db.create(
+                index: "quotaReadingAccountSourceObserved",
+                on: QuotaReading.databaseTableName,
+                columns: ["accountID", "source", "observedAt"],
+                ifNotExists: true)
+            try db.create(
+                index: "modelResponseProviderCompletedAt",
+                on: ModelResponse.databaseTableName,
+                columns: ["provider", "completedAt"],
+                ifNotExists: true)
+            try db.create(
+                index: "shellCommandProviderExecutedAt",
+                on: ShellCommandRecord.databaseTableName,
+                columns: ["provider", "executedAt"],
                 ifNotExists: true)
         }
         return migrator

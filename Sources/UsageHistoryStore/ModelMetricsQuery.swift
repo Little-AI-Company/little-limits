@@ -23,9 +23,8 @@ public struct MetricDistribution: Sendable, Equatable {
 
     public init?(_ values: [Double]) {
         guard !values.isEmpty else { return nil }
-        var sorted = values
-        sorted.sort()
-        self.init(sortedDoubles: sorted)
+        var copy = values
+        self.init(unsortedDoubles: &copy)
     }
 
     init(sampleCount: Int, mean: Double, median: Double, percentile90: Double) {
@@ -33,6 +32,18 @@ public struct MetricDistribution: Sendable, Equatable {
         self.mean = mean
         self.median = median
         self.percentile90 = percentile90
+    }
+
+    init?(unsortedDoubles values: inout [Double]) {
+        let count = values.count
+        guard count > 0 else { return nil }
+        sampleCount = count
+        var sum = 0.0
+        for value in values { sum += value }
+        mean = sum / Double(count)
+        let (med, p90) = Self.percentiles50And90(&values)
+        median = med
+        percentile90 = p90
     }
 
     init?(sortedDoubles sorted: [Double]) {
@@ -52,22 +63,143 @@ public struct MetricDistribution: Sendable, Equatable {
     }
 
     init?(integers values: [Int]) {
-        guard !values.isEmpty else { return nil }
-        var sorted = values
-        sorted.sort()
-        func percentile(_ fraction: Double) -> Double {
-            let position = fraction * Double(sorted.count - 1)
-            let lower = Int(position.rounded(.down))
-            let upper = min(lower + 1, sorted.count - 1)
-            let lowerValue = Double(sorted[lower])
-            return lowerValue + Double(sorted[upper] - sorted[lower]) * (position - Double(lower))
-        }
-        sampleCount = sorted.count
+        let count = values.count
+        guard count > 0 else { return nil }
+        var copy = values
+        sampleCount = count
         var sum: Int64 = 0
-        for value in sorted { sum &+= Int64(value) }
-        mean = Double(sum) / Double(sorted.count)
-        median = percentile(0.5)
-        percentile90 = percentile(0.9)
+        for value in copy { sum &+= Int64(value) }
+        mean = Double(sum) / Double(count)
+        let (med, p90) = Self.intPercentiles50And90(&copy)
+        median = med
+        percentile90 = p90
+    }
+
+    private static func percentiles50And90(_ values: inout [Double]) -> (Double, Double) {
+        let n = values.count
+        if n == 1 { return (values[0], values[0]) }
+        let pos90 = 0.9 * Double(n - 1)
+        let low90 = Int(pos90.rounded(.down))
+        let high90 = min(low90 + 1, n - 1)
+        let pos50 = 0.5 * Double(n - 1)
+        let low50 = Int(pos50.rounded(.down))
+        let high50 = min(low50 + 1, n - 1)
+
+        nthElement(&values, low: 0, high: n - 1, k: high90)
+        let high90Val = values[high90]
+        let low90Val: Double
+        if low90 == high90 {
+            low90Val = high90Val
+        } else {
+            var maxVal = values[0]
+            for i in 1..<high90 where values[i] > maxVal { maxVal = values[i] }
+            low90Val = maxVal
+        }
+        let p90 = low90Val + (high90Val - low90Val) * (pos90 - Double(low90))
+
+        let medUpperBound = high90 > 0 ? high90 - 1 : 0
+        if high50 <= medUpperBound {
+            nthElement(&values, low: 0, high: medUpperBound, k: high50)
+        }
+        let high50Val = values[high50]
+        let low50Val: Double
+        if low50 == high50 {
+            low50Val = high50Val
+        } else {
+            var maxVal = values[0]
+            for i in 1..<high50 where values[i] > maxVal { maxVal = values[i] }
+            low50Val = maxVal
+        }
+        let p50 = low50Val + (high50Val - low50Val) * (pos50 - Double(low50))
+        return (p50, p90)
+    }
+
+    private static func intPercentiles50And90(_ values: inout [Int]) -> (Double, Double) {
+        let n = values.count
+        if n == 1 {
+            let v = Double(values[0])
+            return (v, v)
+        }
+        let pos90 = 0.9 * Double(n - 1)
+        let low90 = Int(pos90.rounded(.down))
+        let high90 = min(low90 + 1, n - 1)
+        let pos50 = 0.5 * Double(n - 1)
+        let low50 = Int(pos50.rounded(.down))
+        let high50 = min(low50 + 1, n - 1)
+
+        nthElement(&values, low: 0, high: n - 1, k: high90)
+        let high90Val = values[high90]
+        let low90Val: Int
+        if low90 == high90 {
+            low90Val = high90Val
+        } else {
+            var maxVal = values[0]
+            for i in 1..<high90 where values[i] > maxVal { maxVal = values[i] }
+            low90Val = maxVal
+        }
+        let p90 = Double(low90Val) + Double(high90Val - low90Val) * (pos90 - Double(low90))
+
+        let medUpperBound = high90 > 0 ? high90 - 1 : 0
+        if high50 <= medUpperBound {
+            nthElement(&values, low: 0, high: medUpperBound, k: high50)
+        }
+        let high50Val = values[high50]
+        let low50Val: Int
+        if low50 == high50 {
+            low50Val = high50Val
+        } else {
+            var maxVal = values[0]
+            for i in 1..<high50 where values[i] > maxVal { maxVal = values[i] }
+            low50Val = maxVal
+        }
+        let p50 = Double(low50Val) + Double(high50Val - low50Val) * (pos50 - Double(low50))
+        return (p50, p90)
+    }
+
+    private static func nthElement<T: Comparable>(_ a: inout [T], low startLow: Int, high startHigh: Int, k: Int) {
+        var low = startLow
+        var high = startHigh
+        while low < high {
+            if high - low <= 16 {
+                for i in (low + 1)...high {
+                    let v = a[i]
+                    var j = i - 1
+                    while j >= low && a[j] > v {
+                        a[j + 1] = a[j]
+                        j -= 1
+                    }
+                    a[j + 1] = v
+                }
+                return
+            }
+            let mid = low + ((high - low) >> 1)
+            if a[mid] < a[low] { a.swapAt(mid, low) }
+            if a[high] < a[low] { a.swapAt(high, low) }
+            if a[high] < a[mid] { a.swapAt(high, mid) }
+            let pivot = a[mid]
+            var lt = low
+            var i = low
+            var gt = high
+            while i <= gt {
+                if a[i] < pivot {
+                    a.swapAt(lt, i)
+                    lt += 1
+                    i += 1
+                } else if a[i] > pivot {
+                    a.swapAt(i, gt)
+                    gt -= 1
+                } else {
+                    i += 1
+                }
+            }
+            if k < lt {
+                high = lt - 1
+            } else if k > gt {
+                low = gt + 1
+            } else {
+                return
+            }
+        }
     }
 }
 
@@ -184,16 +316,15 @@ public enum ModelMetricsQuery {
             }
         }
 
-        var sessionIndexByKey: [SessionKey: Int] = [:]
+        var sessionTable = TaggedByteTable()
         var sessionUsesTools: [Bool] = []
-        var lastSessionProvider: HistoryProvider?
+        var lastSessionTag: UInt64 = UInt64.max
         var lastSessionBytes: [UInt8] = []
         var lastSessionIndex = -1
 
-        var turnIndexByKey: [TurnKey: Int] = [:]
+        var turnTable = TaggedByteTable()
         var turns: [TurnEntry] = []
-        var lastTurnSession: Int32 = -1
-        var lastTurnModel: Int32 = -1
+        var lastTurnTag: UInt64 = UInt64.max
         var lastTurnBytes: [UInt8] = []
         var lastTurnIndex = -1
 
@@ -267,34 +398,29 @@ public enum ModelMetricsQuery {
                     }
                 }
 
+                let providerTag: UInt64 = switch provider {
+                case .claude: 1
+                case .codex: 2
+                case .google: 3
+                }
                 let sessionIndex: Int
                 if let sessionPtr = sqlite3_column_text(sqlite, 2) {
                     let sessionLength = Int(sqlite3_column_bytes(sqlite, 2))
-                    if lastSessionProvider == provider, equalsBytes(sessionPtr, sessionLength, lastSessionBytes) {
+                    if lastSessionTag == providerTag, equalsBytes(sessionPtr, sessionLength, lastSessionBytes) {
                         sessionIndex = lastSessionIndex
                     } else {
-                        let key = SessionKey(provider: provider, sessionID: makeString(sessionPtr, sessionLength))
-                        if let existing = sessionIndexByKey[key] {
-                            sessionIndex = existing
-                        } else {
-                            sessionIndex = sessionUsesTools.count
-                            sessionIndexByKey[key] = sessionIndex
-                            sessionUsesTools.append(false)
-                        }
-                        lastSessionProvider = provider
+                        let (idx, inserted) = sessionTable.indexOrInsert(tag: providerTag, ptr: sessionPtr, length: sessionLength)
+                        if inserted { sessionUsesTools.append(false) }
+                        sessionIndex = idx
+                        lastSessionTag = providerTag
                         copyBytes(sessionPtr, sessionLength, into: &lastSessionBytes)
                         lastSessionIndex = sessionIndex
                     }
                 } else {
-                    let key = SessionKey(provider: provider, sessionID: "")
-                    if let existing = sessionIndexByKey[key] {
-                        sessionIndex = existing
-                    } else {
-                        sessionIndex = sessionUsesTools.count
-                        sessionIndexByKey[key] = sessionIndex
-                        sessionUsesTools.append(false)
-                    }
-                    lastSessionProvider = provider
+                    let (idx, inserted) = sessionTable.indexOrInsertEmpty(tag: providerTag)
+                    if inserted { sessionUsesTools.append(false) }
+                    sessionIndex = idx
+                    lastSessionTag = providerTag
                     lastSessionBytes.removeAll(keepingCapacity: true)
                     lastSessionIndex = sessionIndex
                 }
@@ -305,40 +431,30 @@ public enum ModelMetricsQuery {
 
                 let session32 = Int32(sessionIndex)
                 let model32 = Int32(modelIndex)
+                let turnTag = (UInt64(UInt32(bitPattern: session32)) << 32) | UInt64(UInt32(bitPattern: model32))
                 if let turnPtr = sqlite3_column_text(sqlite, 3) {
                     let turnLength = Int(sqlite3_column_bytes(sqlite, 3))
-                    if lastTurnSession == session32, lastTurnModel == model32, equalsBytes(turnPtr, turnLength, lastTurnBytes) {
+                    if lastTurnTag == turnTag, equalsBytes(turnPtr, turnLength, lastTurnBytes) {
                         turns[lastTurnIndex].steps += 1
                     } else {
-                        let key = TurnKey(sessionIndex: session32, modelIndex: model32,
-                                          turnID: makeString(turnPtr, turnLength))
-                        let slot: Int
-                        if let existing = turnIndexByKey[key] {
-                            slot = existing
-                            turns[slot].steps += 1
-                        } else {
-                            slot = turns.count
-                            turnIndexByKey[key] = slot
+                        let (slot, inserted) = turnTable.indexOrInsert(tag: turnTag, ptr: turnPtr, length: turnLength)
+                        if inserted {
                             turns.append(TurnEntry(sessionIndex: session32, modelIndex: model32, steps: 1))
+                        } else {
+                            turns[slot].steps += 1
                         }
-                        lastTurnSession = session32
-                        lastTurnModel = model32
+                        lastTurnTag = turnTag
                         copyBytes(turnPtr, turnLength, into: &lastTurnBytes)
                         lastTurnIndex = slot
                     }
                 } else {
-                    let key = TurnKey(sessionIndex: session32, modelIndex: model32, turnID: "")
-                    let slot: Int
-                    if let existing = turnIndexByKey[key] {
-                        slot = existing
-                        turns[slot].steps += 1
-                    } else {
-                        slot = turns.count
-                        turnIndexByKey[key] = slot
+                    let (slot, inserted) = turnTable.indexOrInsertEmpty(tag: turnTag)
+                    if inserted {
                         turns.append(TurnEntry(sessionIndex: session32, modelIndex: model32, steps: 1))
+                    } else {
+                        turns[slot].steps += 1
                     }
-                    lastTurnSession = session32
-                    lastTurnModel = model32
+                    lastTurnTag = turnTag
                     lastTurnBytes.removeAll(keepingCapacity: true)
                     lastTurnIndex = slot
                 }
@@ -476,10 +592,9 @@ public enum ModelMetricsQuery {
                 }
             }
             var modelSpeeds = speeds[index]
-            modelSpeeds.sort()
             return ModelMetrics(
                 provider: entry.provider, model: entry.model, responseCount: response.responses,
-                outputSpeed: MetricDistribution(sortedDoubles: modelSpeeds),
+                outputSpeed: MetricDistribution(unsortedDoubles: &modelSpeeds),
                 stepsPerTurn: MetricDistribution(integers: steps[index]),
                 thinkingTokens: MetricRatio(count: response.thinking, total: response.output),
                 parallelToolCallResponses: MetricRatio(count: response.parallel, total: response.responses),
@@ -713,15 +828,73 @@ public enum ModelMetricsQuery {
         }
     }
 
-    private struct SessionKey: Hashable {
-        let provider: HistoryProvider
-        let sessionID: String
-    }
+    private struct TaggedByteTable {
+        private struct Slot {
+            var hash: UInt64 = 0
+            var tag: UInt64 = 0
+            var valueIndex: Int32 = -1
+            var offset: Int32 = 0
+            var length: Int32 = 0
+        }
 
-    private struct TurnKey: Hashable {
-        let sessionIndex: Int32
-        let modelIndex: Int32
-        let turnID: String
+        private var arena: [UInt8] = []
+        private var slots: [Slot] = Array(repeating: Slot(), count: 1024)
+        private var mask: Int = 1023
+        private var count: Int = 0
+
+        mutating func indexOrInsert(tag: UInt64, ptr: UnsafePointer<UInt8>, length: Int) -> (Int, Bool) {
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325 ^ tag
+            hash &*= 0x0000_0100_0000_01b3
+            hash ^= tag >> 32
+            hash &*= 0x0000_0100_0000_01b3
+            for i in 0..<length {
+                hash ^= UInt64(ptr[i])
+                hash &*= 0x0000_0100_0000_01b3
+            }
+            if (count + 1) * 10 >= slots.count * 7 {
+                rehash()
+            }
+            var idx = Int(truncatingIfNeeded: hash) & mask
+            while true {
+                let slot = slots[idx]
+                if slot.valueIndex < 0 {
+                    let valueIndex = count
+                    let offset = Int32(arena.count)
+                    arena.append(contentsOf: UnsafeBufferPointer(start: ptr, count: length))
+                    slots[idx] = Slot(hash: hash, tag: tag, valueIndex: Int32(valueIndex),
+                                      offset: offset, length: Int32(length))
+                    count += 1
+                    return (valueIndex, true)
+                }
+                if slot.hash == hash && slot.tag == tag && Int(slot.length) == length {
+                    let matches = length == 0 || arena.withUnsafeBufferPointer { buf in
+                        memcmp(ptr, buf.baseAddress!.advanced(by: Int(slot.offset)), length) == 0
+                    }
+                    if matches { return (Int(slot.valueIndex), false) }
+                }
+                idx = (idx + 1) & mask
+            }
+        }
+
+        mutating func indexOrInsertEmpty(tag: UInt64) -> (Int, Bool) {
+            var dummy: UInt8 = 0
+            return withUnsafePointer(to: &dummy) { ptr in
+                indexOrInsert(tag: tag, ptr: ptr, length: 0)
+            }
+        }
+
+        private mutating func rehash() {
+            let newCap = slots.count * 2
+            let newMask = newCap - 1
+            var newSlots = Array(repeating: Slot(), count: newCap)
+            for slot in slots where slot.valueIndex >= 0 {
+                var idx = Int(truncatingIfNeeded: slot.hash) & newMask
+                while newSlots[idx].valueIndex >= 0 { idx = (idx + 1) & newMask }
+                newSlots[idx] = slot
+            }
+            slots = newSlots
+            mask = newMask
+        }
     }
 
     private struct TurnEntry {

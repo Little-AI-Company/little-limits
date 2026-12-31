@@ -4,7 +4,11 @@ public enum CommandClassifier {
     public static let version = 2
 
     public static func classify(_ command: String) -> CommandClassification {
-        let elements = ShellParser(command).parse()
+        var copy = command
+        let elements = copy.withUTF8 { bytes in
+            var parser = ShellParser(bytes)
+            return parser.parse()
+        }
 
         var searchProgram = SearchProgram.none
         var pipesIntoHeadOrTail = false
@@ -31,11 +35,11 @@ public enum CommandClassifier {
                 guard let invocation = Invocation(command) else { continue }
                 var readsPipe = false
                 if programSequence.isEmpty {
-                    pipelineCommands = []
+                    pipelineCommands.removeAll(keepingCapacity: true)
                 } else {
                     let separator = pendingSeparator ?? .sequence
                     readsPipe = separator == .pipe
-                    if separator != .pipe { pipelineCommands = [] }
+                    if separator != .pipe { pipelineCommands.removeAll(keepingCapacity: true) }
                     programSequence += separator.rendered
                     if separator == .pipe, invocation.program == "head" || invocation.program == "tail" {
                         pipesIntoHeadOrTail = true
@@ -49,12 +53,18 @@ public enum CommandClassifier {
                     searchProgram = invocation.searchProgram
                 }
                 if invocation.program == "git" {
-                    let subcommand = gitSubcommand(invocation.arguments)
+                    let subcommand = invocation.gitSubcommandCache
                     if subcommand == "status" { runsGitStatus = true }
-                    if subcommand == "commit" { runsGitCommit = true }
+                    else if subcommand == "commit" { runsGitCommit = true }
                 }
                 if let interpreter = invocation.interpreter {
-                    let pipedBody = pipelineCommands.reversed().lazy.compactMap(\.standardInputBody).first
+                    var pipedBody: String?
+                    for prior in pipelineCommands.reversed() {
+                        if let body = prior.standardInputBody {
+                            pipedBody = body
+                            break
+                        }
+                    }
                     switch interpreterInput(interpreter, invocation: invocation, pipedBody: pipedBody) {
                     case .inline(let body):
                         if inlineScript == nil { inlineScript = (interpreter, body) }
@@ -89,6 +99,7 @@ private struct Invocation {
     let display: String
     let arguments: ArraySlice<ShellWord>
     let command: ParsedCommand
+    let gitSubcommandCache: String?
 
     init?(_ command: ParsedCommand) {
         var words = command.words[...]
@@ -107,22 +118,22 @@ private struct Invocation {
             switch Self.identity(of: first).program {
             case "sudo":
                 words.removeFirst()
-                skipOptions(&words, takingArguments: [
-                    "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from",
-                    "-D", "--chdir", "-R", "--chroot", "-r", "--role", "-t", "--type", "-T", "--command-timeout",
-                    "-U", "--other-user"
-                ])
+                skipOptions(&words, takingArguments: sudoOptionsTakingArguments)
             case "env":
                 words.removeFirst()
-                skipOptions(&words, takingArguments: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"])
+                skipOptions(&words, takingArguments: envOptionsTakingArguments)
             case "time":
                 words.removeFirst()
-                skipOptions(&words, takingArguments: ["-f", "--format", "-o", "--output"])
+                skipOptions(&words, takingArguments: timeOptionsTakingArguments)
             case "command":
-                let options = words.dropFirst().prefix { $0.text.hasPrefix("-") }
-                if options.contains(where: { $0.text.contains("v") || $0.text.contains("V") }) { break stripping }
+                var hasV = false
+                for w in words.dropFirst() {
+                    guard w.text.hasPrefix("-") else { break }
+                    if w.text.contains("v") || w.text.contains("V") { hasV = true; break }
+                }
+                if hasV { break stripping }
                 words.removeFirst()
-                skipOptions(&words, takingArguments: [])
+                skipOptions(&words, takingArguments: emptyOptionsSet)
             default:
                 break stripping
             }
@@ -130,8 +141,10 @@ private struct Invocation {
         guard let programWord = words.popFirst() else { return nil }
 
         let identity = Self.identity(of: programWord)
+        let gitSub = identity.program == "git" ? gitSubcommand(words) : nil
         var display = identity.display
-        if let subcommand = Self.allowListedSubcommand(program: identity.program, arguments: words) {
+        if let subcommand = Self.allowListedSubcommand(program: identity.program, arguments: words,
+                                                       gitSubcommand: gitSub) {
             display += " " + subcommand
         }
         for redirection in command.redirections {
@@ -145,6 +158,7 @@ private struct Invocation {
         self.display = display
         arguments = words
         self.command = command
+        gitSubcommandCache = gitSub
     }
 
     var searchProgram: SearchProgram {
@@ -207,35 +221,84 @@ private struct Invocation {
     }
 
     private static func identity(of word: ShellWord) -> (program: String?, display: String) {
-        guard word.isLiteral, let name = word.text.split(separator: "/").last.map(String.init),
-              isAllowListedProgram(name) else { return (nil, "<other>") }
+        guard word.isLiteral, !word.text.isEmpty else { return (nil, "<other>") }
+        let name: String
+        let utf8 = word.text.utf8
+        if let lastSlash = utf8.lastIndex(of: 0x2F) {
+            let after = utf8.index(after: lastSlash)
+            if after < utf8.endIndex {
+                name = String(decoding: utf8[after...], as: UTF8.self)
+            } else {
+                let trimmed = word.text.split(separator: "/").last.map(String.init)
+                guard let trimmed, isAllowListedProgram(trimmed) else { return (nil, "<other>") }
+                return (trimmed, trimmed)
+            }
+        } else {
+            name = word.text
+        }
+        guard isAllowListedProgram(name) else { return (nil, "<other>") }
         return (name, name)
     }
 
-    private static func allowListedSubcommand(program: String?, arguments: ArraySlice<ShellWord>) -> String? {
-        let subcommand: String?
-        let allowed: Set<String>
+    private static func allowListedSubcommand(program: String?, arguments: ArraySlice<ShellWord>,
+                                              gitSubcommand: String?) -> String? {
         switch program {
         case "git":
-            subcommand = gitSubcommand(arguments)
-            allowed = ["status", "commit", "diff", "log", "add", "push", "pull", "checkout", "switch", "rebase", "grep"]
+            guard let gitSubcommand, allowedGitSubcommands.contains(gitSubcommand) else { return nil }
+            return gitSubcommand
         case "npm":
-            subcommand = firstOperand(arguments, optionsTakingArguments: ["--prefix", "-w", "--workspace"])
-            allowed = ["run", "test"]
+            guard let sub = firstOperand(arguments, optionsTakingArguments: npmOptionsTakingArguments),
+                  allowedNpmSubcommands.contains(sub) else { return nil }
+            return sub
         case "swift":
-            subcommand = firstOperand(arguments, optionsTakingArguments: [])
-            allowed = ["build", "test"]
+            guard let sub = firstOperand(arguments, optionsTakingArguments: emptyOptionsSet),
+                  allowedBuildTestSubcommands.contains(sub) else { return nil }
+            return sub
         case "cargo":
-            subcommand = firstOperand(arguments.drop { $0.text.hasPrefix("+") },
-                                      optionsTakingArguments: ["--config", "-Z", "--color", "-C"])
-            allowed = ["build", "test"]
+            guard let sub = firstOperand(arguments.drop { $0.text.hasPrefix("+") },
+                                         optionsTakingArguments: cargoOptionsTakingArguments),
+                  allowedBuildTestSubcommands.contains(sub) else { return nil }
+            return sub
         default:
             return nil
         }
-        guard let subcommand, allowed.contains(subcommand) else { return nil }
-        return subcommand
     }
 }
+
+private let emptyOptionsSet: Set<String> = []
+
+private let sudoOptionsTakingArguments: Set<String> = [
+    "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from",
+    "-D", "--chdir", "-R", "--chroot", "-r", "--role", "-t", "--type", "-T", "--command-timeout",
+    "-U", "--other-user"
+]
+
+private let envOptionsTakingArguments: Set<String> = ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]
+
+private let timeOptionsTakingArguments: Set<String> = ["-f", "--format", "-o", "--output"]
+
+private let gitOptionsTakingArguments: Set<String> = [
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"
+]
+
+private let npmOptionsTakingArguments: Set<String> = ["--prefix", "-w", "--workspace"]
+
+private let cargoOptionsTakingArguments: Set<String> = ["--config", "-Z", "--color", "-C"]
+
+private let allowedGitSubcommands: Set<String> = [
+    "status", "commit", "diff", "log", "add", "push", "pull", "checkout", "switch", "rebase", "grep"
+]
+
+private let allowedNpmSubcommands: Set<String> = ["run", "test"]
+
+private let allowedBuildTestSubcommands: Set<String> = ["build", "test"]
+
+private let nodeCodeOptions: Set<String> = ["-e", "--eval", "-p", "--print"]
+
+private let nodeOptionsTakingArguments: Set<String> = [
+    "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type",
+    "--env-file", "--title", "--inspect-port", "--debug-port"
+]
 
 private let shellKeywords: Set<String> = [
     "!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac"
@@ -271,15 +334,13 @@ private func skipOptions(_ words: inout ArraySlice<ShellWord>, takingArguments: 
 }
 
 private func gitSubcommand(_ arguments: ArraySlice<ShellWord>) -> String? {
-    firstOperand(arguments, optionsTakingArguments: [
-        "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"
-    ])
+    firstOperand(arguments, optionsTakingArguments: gitOptionsTakingArguments)
 }
 
 private func firstOperand(_ arguments: ArraySlice<ShellWord>, optionsTakingArguments: Set<String>) -> String? {
     var remaining = arguments
     while let argument = remaining.popFirst() {
-        if optionsTakingArguments.contains(argument.text) {
+        if !takingArgumentsIsEmpty(optionsTakingArguments) && optionsTakingArguments.contains(argument.text) {
             _ = remaining.popFirst()
         } else if !argument.text.hasPrefix("-") {
             return argument.text
@@ -287,6 +348,9 @@ private func firstOperand(_ arguments: ArraySlice<ShellWord>, optionsTakingArgum
     }
     return nil
 }
+
+@inline(__always)
+private func takingArgumentsIsEmpty(_ set: Set<String>) -> Bool { set.isEmpty }
 
 private func isPythonName(_ name: String) -> Bool {
     guard name.hasPrefix("python") else { return false }
@@ -395,21 +459,16 @@ private func pythonOperand(_ arguments: ArraySlice<ShellWord>) -> InterpreterOpe
 }
 
 private func nodeOperand(_ arguments: ArraySlice<ShellWord>) -> InterpreterOperand {
-    let codeOptions: Set<String> = ["-e", "--eval", "-p", "--print"]
-    let optionsTakingArguments: Set<String> = [
-        "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type",
-        "--env-file", "--title", "--inspect-port", "--debug-port"
-    ]
     var remaining = arguments
     while let argument = remaining.popFirst() {
         let text = argument.text
-        if codeOptions.contains(text) { return .code(remaining.first?.text ?? "") }
-        if let equals = text.firstIndex(of: "="), codeOptions.contains(String(text[..<equals])) {
+        if nodeCodeOptions.contains(text) { return .code(remaining.first?.text ?? "") }
+        if let equals = text.firstIndex(of: "="), nodeCodeOptions.contains(String(text[..<equals])) {
             return .code(String(text[text.index(after: equals)...]))
         }
         if text == "-" { return .standardInput }
         if text == "--" { return remaining.isEmpty ? .standardInput : .script }
-        if optionsTakingArguments.contains(text) {
+        if nodeOptionsTakingArguments.contains(text) {
             _ = remaining.popFirst()
         } else if !text.hasPrefix("-") {
             return .script
@@ -429,34 +488,32 @@ private func lineCount(of body: String) -> Int {
 // MARK: - Inline Python purpose
 
 private struct PythonSource {
-    private struct Call {
-        let receiver: String?
-        let arguments: [String]
-    }
+    private static let openBuiltins: Set<String> = ["io", "os", "codecs", "builtins"]
 
     private let scalars: [Unicode.Scalar]
     private let isCode: [Bool]
 
     init(_ text: String) {
         let scalars = Array(text.unicodeScalars)
-        var isCode = Array(repeating: true, count: scalars.count)
+        let count = scalars.count
+        var isCode = Array(repeating: true, count: count)
         var index = 0
-        while index < scalars.count {
+        while index < count {
             let scalar = scalars[index]
             if scalar == "#" {
-                while index < scalars.count, scalars[index] != "\n" {
+                while index < count, scalars[index] != "\n" {
                     isCode[index] = false
                     index += 1
                 }
             } else if scalar == "'" || scalar == "\"" {
                 let start = index
-                let isTriple = index + 2 < scalars.count && scalars[index + 1] == scalar && scalars[index + 2] == scalar
+                let isTriple = index + 2 < count && scalars[index + 1] == scalar && scalars[index + 2] == scalar
                 index += isTriple ? 3 : 1
-                while index < scalars.count {
+                while index < count {
                     if scalars[index] == "\\" {
                         index += 2
                     } else if isTriple {
-                        if index + 2 < scalars.count, scalars[index] == scalar, scalars[index + 1] == scalar,
+                        if index + 2 < count, scalars[index] == scalar, scalars[index + 1] == scalar,
                            scalars[index + 2] == scalar {
                             index += 3
                             break
@@ -471,7 +528,12 @@ private struct PythonSource {
                         index += 1
                     }
                 }
-                for masked in start..<min(index, scalars.count) { isCode[masked] = false }
+                let upper = min(index, count)
+                var masked = start
+                while masked < upper {
+                    isCode[masked] = false
+                    masked += 1
+                }
             } else {
                 index += 1
             }
@@ -483,63 +545,101 @@ private struct PythonSource {
     var purpose: InlineScriptPurpose {
         var readTargets: Set<String> = []
         var writeTargets: Set<String> = []
+        var hasJsonDump = false
+        var hasJsonLoad = false
 
-        for call in calls(named: "open") {
-            let target: String?
-            let mode: String?
-            if let receiver = call.receiver, !["io", "os", "codecs", "builtins"].contains(receiver) {
-                target = receiver
-                mode = Self.mode(of: call.arguments, positionalIndex: 0)
-            } else {
-                target = Self.argument(call.arguments, keyword: "file", position: 0)
-                mode = Self.mode(of: call.arguments, positionalIndex: 1)
+        let count = scalars.count
+        var index = 0
+        while index < count {
+            guard isCode[index], Self.isIdentifierScalar(scalars[index]) else {
+                index += 1
+                continue
             }
-            guard let target, let mode else { continue }
-            let key = Self.normalizedTarget(target)
-            if mode.contains("r") || mode.contains("+") { readTargets.insert(key) }
-            if mode.contains(where: { "wax+".contains($0) }) { writeTargets.insert(key) }
-        }
-        for name in ["read_text", "read_bytes"] {
-            for call in calls(named: name) {
-                if let receiver = call.receiver { readTargets.insert(Self.normalizedTarget(receiver)) }
+            let start = index
+            index += 1
+            while index < count, isCode[index], Self.isIdentifierScalar(scalars[index]) {
+                index += 1
             }
-        }
-        for name in ["write_text", "write_bytes"] {
-            for call in calls(named: name) {
-                if let receiver = call.receiver { writeTargets.insert(Self.normalizedTarget(receiver)) }
+            let len = index - start
+            guard len >= 4 && len <= 11 else { continue }
+            let kind: CallKind
+            switch len {
+            case 4:
+                if matches(start, "open") { kind = .open }
+                else if matches(start, "dump") { kind = .dump }
+                else if matches(start, "load") { kind = .load }
+                else { continue }
+            case 5:
+                if matches(start, "loads") { kind = .loads }
+                else { continue }
+            case 9:
+                if matches(start, "read_text") { kind = .readText }
+                else { continue }
+            case 10:
+                if matches(start, "read_bytes") { kind = .readBytes }
+                else if matches(start, "write_text") { kind = .writeText }
+                else { continue }
+            case 11:
+                if matches(start, "write_bytes") { kind = .writeBytes }
+                else { continue }
+            default:
+                continue
+            }
+
+            var open = index
+            while open < count, scalars[open] == " " { open += 1 }
+            guard open < count, scalars[open] == "(", isCode[open] else { continue }
+
+            var dot = start - 1
+            while dot >= 0, scalars[dot] == " " { dot -= 1 }
+            let receiver = dot >= 0 && scalars[dot] == "." && isCode[dot] ? receiverExpression(before: dot) : nil
+
+            switch kind {
+            case .open:
+                let args = arguments(openingAt: open)
+                let target: String?
+                let mode: String?
+                if let receiver, !Self.openBuiltins.contains(receiver) {
+                    target = receiver
+                    mode = Self.mode(of: args, positionalIndex: 0)
+                } else {
+                    target = Self.argument(args, keyword: "file", position: 0)
+                    mode = Self.mode(of: args, positionalIndex: 1)
+                }
+                if let target, let mode {
+                    let key = Self.normalizedTarget(target)
+                    if mode.contains("r") || mode.contains("+") { readTargets.insert(key) }
+                    if mode.contains(where: { "wax+".contains($0) }) { writeTargets.insert(key) }
+                }
+            case .readText, .readBytes:
+                if let receiver { readTargets.insert(Self.normalizedTarget(receiver)) }
+            case .writeText, .writeBytes:
+                if let receiver { writeTargets.insert(Self.normalizedTarget(receiver)) }
+            case .dump:
+                if receiver == "json" { hasJsonDump = true }
+            case .load, .loads:
+                if receiver == "json" { hasJsonLoad = true }
             }
         }
 
         if !readTargets.isDisjoint(with: writeTargets) { return .editsFileInPlace }
-        if !writeTargets.isEmpty || calls(named: "dump").contains(where: { $0.receiver == "json" }) {
-            return .writesFile
-        }
-        if (calls(named: "load") + calls(named: "loads")).contains(where: { $0.receiver == "json" }) {
-            return .readsJSON
-        }
+        if !writeTargets.isEmpty || hasJsonDump { return .writesFile }
+        if hasJsonLoad { return .readsJSON }
         return .other
     }
 
-    private func calls(named name: String) -> [Call] {
-        let nameScalars = Array(name.unicodeScalars)
-        var result: [Call] = []
-        var index = 0
-        while index + nameScalars.count <= scalars.count {
-            defer { index += 1 }
-            let end = index + nameScalars.count
-            guard isCode[index], Array(scalars[index..<end]) == nameScalars,
-                  index == 0 || !Self.isIdentifierScalar(scalars[index - 1]),
-                  end == scalars.count || !Self.isIdentifierScalar(scalars[end]) else { continue }
-            var open = end
-            while open < scalars.count, scalars[open] == " " { open += 1 }
-            guard open < scalars.count, scalars[open] == "(", isCode[open] else { continue }
+    private enum CallKind {
+        case open, readText, readBytes, writeText, writeBytes, dump, load, loads
+    }
 
-            var dot = index - 1
-            while dot >= 0, scalars[dot] == " " { dot -= 1 }
-            let receiver = dot >= 0 && scalars[dot] == "." && isCode[dot] ? receiverExpression(before: dot) : nil
-            result.append(Call(receiver: receiver, arguments: arguments(openingAt: open)))
+    @inline(__always)
+    private func matches(_ start: Int, _ literal: StaticString) -> Bool {
+        let len = literal.utf8CodeUnitCount
+        let utf8 = literal.utf8Start
+        for offset in 0..<len {
+            if scalars[start + offset].value != UInt32(utf8[offset]) { return false }
         }
-        return result
+        return true
     }
 
     private func arguments(openingAt open: Int) -> [String] {
@@ -553,18 +653,21 @@ private struct PythonSource {
             case ")", "]", "}":
                 depth -= 1
                 if depth == 0 {
-                    arguments.append(text(start..<index))
-                    return arguments.filter { !$0.isEmpty }
+                    let part = text(start..<index)
+                    if !part.isEmpty { arguments.append(part) }
+                    return arguments
                 }
             case "," where depth == 1:
-                arguments.append(text(start..<index))
+                let part = text(start..<index)
+                if !part.isEmpty { arguments.append(part) }
                 start = index + 1
             default:
                 break
             }
         }
-        arguments.append(text(start..<scalars.count))
-        return arguments.filter { !$0.isEmpty }
+        let part = text(start..<scalars.count)
+        if !part.isEmpty { arguments.append(part) }
+        return arguments
     }
 
     private func receiverExpression(before dot: Int) -> String? {
@@ -629,8 +732,12 @@ private struct PythonSource {
     private static func normalizedTarget(_ expression: String) -> String {
         var target = expression.filter { !$0.isWhitespace }
         unwrapping: while true {
-            for wrapper in ["pathlib.Path(", "Path("] where target.hasPrefix(wrapper) && target.hasSuffix(")") {
-                target = String(target.dropFirst(wrapper.count).dropLast())
+            if target.hasPrefix("pathlib.Path(") && target.hasSuffix(")") {
+                target = String(target.dropFirst(13).dropLast())
+                continue unwrapping
+            }
+            if target.hasPrefix("Path(") && target.hasSuffix(")") {
+                target = String(target.dropFirst(5).dropLast())
                 continue unwrapping
             }
             break
@@ -648,8 +755,13 @@ private struct PythonSource {
         return nil
     }
 
+    @inline(__always)
     private static func isIdentifierScalar(_ scalar: Unicode.Scalar) -> Bool {
-        scalar == "_" || scalar.properties.isAlphabetic || ("0"..."9").contains(scalar)
+        let v = scalar.value
+        if v < 0x80 {
+            return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) || (v >= 0x30 && v <= 0x39) || v == 0x5F
+        }
+        return scalar.properties.isAlphabetic
     }
 }
 
@@ -662,14 +774,30 @@ private struct ShellWord {
     var unquotedPrefix = ""
 
     var isAssignment: Bool {
-        guard let equals = unquotedPrefix.firstIndex(of: "=") else { return false }
-        var name = unquotedPrefix[..<equals]
-        if name.hasSuffix("+") { name = name.dropLast() }
-        guard let first = name.unicodeScalars.first, first == "_" || first.properties.isAlphabetic else {
-            return false
+        let utf8 = unquotedPrefix.utf8
+        guard let equals = utf8.firstIndex(of: 0x3D), equals > utf8.startIndex else { return false }
+        var end = equals
+        let beforeEquals = utf8.index(before: end)
+        if utf8[beforeEquals] == 0x2B { end = beforeEquals }
+        guard end > utf8.startIndex else { return false }
+        let first = utf8[utf8.startIndex]
+        if first < 0x80 {
+            guard first == 0x5F || (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A) else {
+                return false
+            }
+        } else {
+            guard let scalar = unquotedPrefix.unicodeScalars.first, scalar.properties.isAlphabetic else {
+                return false
+            }
         }
-        return name.unicodeScalars.allSatisfy { $0 == "_" || $0.isASCII && $0.properties.isAlphabetic
-            || ("0"..."9").contains($0) }
+        var idx = utf8.index(after: utf8.startIndex)
+        while idx < end {
+            let b = utf8[idx]
+            guard b == 0x5F || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
+                    || (b >= 0x30 && b <= 0x39) else { return false }
+            idx = utf8.index(after: idx)
+        }
+        return true
     }
 }
 
@@ -689,7 +817,7 @@ private final class Redirection {
     }
 }
 
-private final class ParsedCommand {
+private struct ParsedCommand {
     var words: [ShellWord] = []
     var redirections: [Redirection] = []
 
@@ -725,29 +853,38 @@ private enum ShellElement {
     case separator(Separator)
 }
 
-private final class ShellParser {
-    private let scalars: [Unicode.Scalar]
+private struct ShellParser {
+    private let base: UnsafePointer<UInt8>
+    private let count: Int
     private var index = 0
     private var pendingHereDocuments: [(delimiter: String, stripsTabs: Bool, redirection: Redirection)] = []
 
-    init(_ text: String) {
-        scalars = Array(text.unicodeScalars)
+    init(_ bytes: UnsafeBufferPointer<UInt8>) {
+        self.base = bytes.baseAddress ?? UnsafePointer<UInt8>(bitPattern: 1)!
+        self.count = bytes.count
     }
 
-    func parse() -> [ShellElement] {
+    mutating func parse() -> [ShellElement] {
         let elements = parseList(isNested: false)
         for pending in pendingHereDocuments { pending.redirection.body = "" }
-        pendingHereDocuments = []
+        pendingHereDocuments.removeAll(keepingCapacity: true)
         return elements
     }
 
-    private var current: Unicode.Scalar? { index < scalars.count ? scalars[index] : nil }
+    @inline(__always)
+    private var current: UInt8? { index < count ? base[index] : nil }
 
-    private func scalar(at offset: Int) -> Unicode.Scalar? {
-        index + offset < scalars.count ? scalars[index + offset] : nil
+    @inline(__always)
+    private func byte(at offset: Int) -> UInt8? {
+        index + offset < count ? base[index + offset] : nil
     }
 
-    private func parseList(isNested: Bool) -> [ShellElement] {
+    @inline(__always)
+    private func sliceString(_ start: Int, _ end: Int) -> String {
+        String(decoding: UnsafeBufferPointer(start: base.advanced(by: start), count: end - start), as: UTF8.self)
+    }
+
+    private mutating func parseList(isNested: Bool) -> [ShellElement] {
         var elements: [ShellElement] = []
         var command = ParsedCommand()
         var redirectionAwaitingTarget: Redirection?
@@ -761,49 +898,50 @@ private final class ShellParser {
             elements.append(.separator(separator))
         }
 
-        while let scalar = current {
-            switch scalar {
-            case " ", "\t", "\r":
+        while index < count {
+            let b = base[index]
+            switch b {
+            case 0x20, 0x09, 0x0D:
                 index += 1
-            case "\n":
+            case 0x0A:
                 index += 1
                 separate(.newline)
                 readHereDocumentBodies()
-            case "#":
-                while let next = current, next != "\n" { index += 1 }
-            case ";":
+            case 0x23:
+                while index < count, base[index] != 0x0A { index += 1 }
+            case 0x3B:
                 index += 1
-                let endsCaseArm = current == ";" || current == "&"
+                let endsCaseArm = current == 0x3B || current == 0x26
                 if endsCaseArm { index += 1 }
-                if endsCaseArm, current == "&" { index += 1 }
+                if endsCaseArm, current == 0x26 { index += 1 }
                 separate(.sequence)
                 if endsCaseArm, openCaseCount > 0, !skipCasePattern() { openCaseCount -= 1 }
-            case "|":
+            case 0x7C:
                 index += 1
-                if current == "|" {
+                if current == 0x7C {
                     index += 1
                     separate(.or)
                 } else {
-                    if current == "&" { index += 1 }
+                    if current == 0x26 { index += 1 }
                     separate(.pipe)
                 }
-            case "&":
+            case 0x26:
                 index += 1
-                if current == "&" {
+                if current == 0x26 {
                     index += 1
                     separate(.and)
-                } else if current == ">" {
+                } else if current == 0x3E {
                     index += 1
-                    if current == ">" { index += 1 }
-                    redirectionAwaitingTarget = addRedirection(.other, to: command)
+                    if current == 0x3E { index += 1 }
+                    redirectionAwaitingTarget = addRedirection(.other, to: &command)
                 } else {
                     separate(.background)
                 }
-            case "(":
+            case 0x28:
                 index += 1
                 depth += 1
                 separate(.group)
-            case ")":
+            case 0x29:
                 index += 1
                 if depth > 0 {
                     depth -= 1
@@ -815,13 +953,13 @@ private final class ShellParser {
                     command = ParsedCommand()
                     redirectionAwaitingTarget = nil
                 }
-            case "<", ">":
-                if self.scalar(at: 1) == "(" {
+            case 0x3C, 0x3E:
+                if self.byte(at: 1) == 0x28 {
                     index += 2
                     _ = parseList(isNested: true)
                     command.words.append(ShellWord(text: "", isLiteral: false, isUnquoted: false))
                 } else {
-                    redirectionAwaitingTarget = readRedirectionOperator(into: command)
+                    redirectionAwaitingTarget = readRedirectionOperator(into: &command)
                 }
             default:
                 let word = readWord()
@@ -852,18 +990,19 @@ private final class ShellParser {
     }
 
     private func isRedirectionFileDescriptor(_ word: ShellWord) -> Bool {
-        word.isUnquoted && word.text.allSatisfy(\.isASCIIDigit) && (current == "<" || current == ">")
+        guard word.isUnquoted, (current == 0x3C || current == 0x3E) else { return false }
+        return word.text.utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
     }
 
     private func isInCommandPosition(_ command: ParsedCommand) -> Bool {
         command.redirections.isEmpty && command.words.allSatisfy { $0.isUnquoted && shellKeywords.contains($0.text) }
     }
 
-    private func skipCaseSubject() {
+    private mutating func skipCaseSubject() {
         var hasSubject = false
-        while let scalar = current {
-            switch scalar {
-            case " ", "\t", "\r", "\n":
+        while index < count {
+            switch base[index] {
+            case 0x20, 0x09, 0x0D, 0x0A:
                 index += 1
             default:
                 let start = index
@@ -875,21 +1014,21 @@ private final class ShellParser {
         }
     }
 
-    private func skipCasePattern() -> Bool {
+    private mutating func skipCasePattern() -> Bool {
         var isAtPatternStart = true
-        while let scalar = current {
-            switch scalar {
-            case " ", "\t", "\r":
+        while index < count {
+            switch base[index] {
+            case 0x20, 0x09, 0x0D:
                 index += 1
-            case "\n":
+            case 0x0A:
                 index += 1
                 readHereDocumentBodies()
-            case "#" where isAtPatternStart:
-                while let next = current, next != "\n" { index += 1 }
-            case "(", "|":
+            case 0x23 where isAtPatternStart:
+                while index < count, base[index] != 0x0A { index += 1 }
+            case 0x28, 0x7C:
                 index += 1
                 isAtPatternStart = false
-            case ")":
+            case 0x29:
                 index += 1
                 return true
             default:
@@ -903,51 +1042,53 @@ private final class ShellParser {
         return false
     }
 
-    private func addRedirection(_ kind: RedirectionKind, to command: ParsedCommand) -> Redirection {
+    private func addRedirection(_ kind: RedirectionKind, to command: inout ParsedCommand) -> Redirection {
         let redirection = Redirection(kind: kind)
         command.redirections.append(redirection)
         return redirection
     }
 
-    private func readRedirectionOperator(into command: ParsedCommand) -> Redirection {
-        let isInput = current == "<"
+    private mutating func readRedirectionOperator(into command: inout ParsedCommand) -> Redirection {
+        let isInput = base[index] == 0x3C
         index += 1
         guard isInput else {
-            if current == ">" || current == "|" || current == "&" { index += 1 }
-            return addRedirection(.other, to: command)
+            if current == 0x3E || current == 0x7C || current == 0x26 { index += 1 }
+            return addRedirection(.other, to: &command)
         }
         switch current {
-        case "<":
+        case 0x3C:
             index += 1
-            if current == "<" {
+            if current == 0x3C {
                 index += 1
-                return addRedirection(.hereString, to: command)
+                return addRedirection(.hereString, to: &command)
             }
-            let stripsTabs = current == "-"
+            let stripsTabs = current == 0x2D
             if stripsTabs { index += 1 }
-            return addRedirection(.hereDocument(stripsTabs: stripsTabs), to: command)
-        case "&", ">":
+            return addRedirection(.hereDocument(stripsTabs: stripsTabs), to: &command)
+        case 0x26, 0x3E:
             index += 1
-            return addRedirection(.other, to: command)
+            return addRedirection(.other, to: &command)
         default:
-            return addRedirection(.input, to: command)
+            return addRedirection(.input, to: &command)
         }
     }
 
-    private func readHereDocumentBodies() {
+    private mutating func readHereDocumentBodies() {
+        guard !pendingHereDocuments.isEmpty else { return }
         let pending = pendingHereDocuments
-        pendingHereDocuments = []
+        pendingHereDocuments.removeAll(keepingCapacity: true)
         for hereDocument in pending {
             var lines: [String] = []
-            while index < scalars.count {
-                let start = index
-                while index < scalars.count, scalars[index] != "\n" { index += 1 }
-                var line = String.UnicodeScalarView()
-                line.append(contentsOf: scalars[start..<index])
-                if index < scalars.count { index += 1 }
-                var text = String(line)
-                if hereDocument.stripsTabs { text = String(text.drop { $0 == "\t" }) }
-                if text.hasSuffix("\r") { text.removeLast() }
+            while index < count {
+                var start = index
+                while index < count, base[index] != 0x0A { index += 1 }
+                var end = index
+                if index < count { index += 1 }
+                if hereDocument.stripsTabs {
+                    while start < end, base[start] == 0x09 { start += 1 }
+                }
+                if end > start, base[end - 1] == 0x0D { end -= 1 }
+                let text = sliceString(start, end)
                 if text == hereDocument.delimiter { break }
                 lines.append(text)
             }
@@ -955,146 +1096,267 @@ private final class ShellParser {
         }
     }
 
-    private func readWord() -> ShellWord {
-        var word = ShellWord()
-        var isPrefixOpen = true
+    @inline(__always)
+    private static func isPlainWordByte(_ b: UInt8) -> Bool {
+        switch b {
+        case 0x20, 0x09, 0x0D, 0x0A, 0x3B, 0x26, 0x7C, 0x3C, 0x3E, 0x28, 0x29, 0x5C, 0x27, 0x22, 0x24, 0x60:
+            return false
+        default:
+            return true
+        }
+    }
+
+    private mutating func readWord() -> ShellWord {
+        let plainStart = index
+        while index < count, Self.isPlainWordByte(base[index]) {
+            index += 1
+        }
+        if index == count || isWordTerminator(base[index]) {
+            if index < count, base[index] == 0x28 {
+                let prefix = sliceString(plainStart, index)
+                var word = ShellWord(text: prefix, isLiteral: true, isUnquoted: true, unquotedPrefix: prefix)
+                if word.isAssignment && word.unquotedPrefix.hasSuffix("=") {
+                    let start = index
+                    index += 1
+                    _ = parseList(isNested: true)
+                    appendSource(from: start, to: &word)
+                    word.isLiteral = false
+                    return continueReadWord(word, isPrefixOpen: false)
+                }
+                return word
+            }
+            let text = sliceString(plainStart, index)
+            return ShellWord(text: text, isLiteral: true, isUnquoted: true, unquotedPrefix: text)
+        }
+        let initial = plainStart < index ? sliceString(plainStart, index) : ""
+        let word = ShellWord(text: initial, isLiteral: true, isUnquoted: true, unquotedPrefix: initial)
+        return continueReadWord(word, isPrefixOpen: true)
+    }
+
+    @inline(__always)
+    private func isWordTerminator(_ b: UInt8) -> Bool {
+        switch b {
+        case 0x20, 0x09, 0x0D, 0x0A, 0x3B, 0x26, 0x7C, 0x3C, 0x3E, 0x28, 0x29:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private mutating func continueReadWord(_ initial: ShellWord, isPrefixOpen initialPrefixOpen: Bool) -> ShellWord {
+        var word = initial
+        var isPrefixOpen = initialPrefixOpen
 
         func closePrefix(quoted: Bool) {
             isPrefixOpen = false
             if quoted { word.isUnquoted = false }
         }
 
-        while let scalar = current {
-            switch scalar {
-            case "(" where isPrefixOpen && word.isAssignment && word.unquotedPrefix.hasSuffix("="):
+        while index < count {
+            let b = base[index]
+            switch b {
+            case 0x28 where isPrefixOpen && word.isAssignment && word.unquotedPrefix.hasSuffix("="):
                 let start = index
                 index += 1
                 _ = parseList(isNested: true)
                 appendSource(from: start, to: &word)
                 closePrefix(quoted: false)
                 word.isLiteral = false
-            case " ", "\t", "\r", "\n", ";", "&", "|", "<", ">", "(", ")":
+            case 0x20, 0x09, 0x0D, 0x0A, 0x3B, 0x26, 0x7C, 0x3C, 0x3E, 0x28, 0x29:
                 return word
-            case "\\":
+            case 0x5C:
                 closePrefix(quoted: true)
                 index += 1
-                if let escaped = current {
-                    index += 1
-                    if escaped != "\n" { word.text.unicodeScalars.append(escaped) }
+                if index < count {
+                    let start = index
+                    advanceOneScalar()
+                    if !(index - start == 1 && base[start] == 0x0A) {
+                        word.text += sliceString(start, index)
+                    }
                 }
-            case "'":
+            case 0x27:
                 closePrefix(quoted: true)
                 index += 1
-                while let next = current, next != "'" {
-                    word.text.unicodeScalars.append(next)
-                    index += 1
-                }
-                index += 1
-            case "\"":
+                let start = index
+                while index < count, base[index] != 0x27 { index += 1 }
+                if index > start { word.text += sliceString(start, index) }
+                if index < count { index += 1 }
+            case 0x22:
                 closePrefix(quoted: true)
                 index += 1
                 readDoubleQuoted(into: &word)
-            case "$":
+            case 0x24:
                 closePrefix(quoted: false)
                 readDollar(into: &word, isInDoubleQuotes: false)
-            case "`":
+            case 0x60:
                 closePrefix(quoted: false)
                 readBackquote(into: &word)
             default:
-                word.text.unicodeScalars.append(scalar)
-                if isPrefixOpen { word.unquotedPrefix.unicodeScalars.append(scalar) }
-                index += 1
+                let start = index
+                while index < count, Self.isPlainWordByte(base[index]) { index += 1 }
+                let run = sliceString(start, index)
+                word.text += run
+                if isPrefixOpen { word.unquotedPrefix += run }
             }
         }
         return word
     }
 
-    private func readDoubleQuoted(into word: inout ShellWord) {
-        while let scalar = current {
-            switch scalar {
-            case "\"":
+    private mutating func readDoubleQuoted(into word: inout ShellWord) {
+        while index < count {
+            let start = index
+            while index < count {
+                let b = base[index]
+                if b == 0x22 || b == 0x5C || b == 0x24 || b == 0x60 { break }
+                index += 1
+            }
+            if index > start { word.text += sliceString(start, index) }
+            guard index < count else { return }
+            switch base[index] {
+            case 0x22:
                 index += 1
                 return
-            case "\\":
-                if let escaped = self.scalar(at: 1), "$`\"\\\n".unicodeScalars.contains(escaped) {
+            case 0x5C:
+                if let escaped = self.byte(at: 1),
+                   escaped == 0x24 || escaped == 0x60 || escaped == 0x22 || escaped == 0x5C || escaped == 0x0A {
                     index += 2
-                    if escaped != "\n" { word.text.unicodeScalars.append(escaped) }
+                    if escaped != 0x0A { word.text.append(Character(UnicodeScalar(escaped))) }
                 } else {
-                    word.text.unicodeScalars.append(scalar)
+                    word.text.append("\\")
                     index += 1
                 }
-            case "$":
+            case 0x24:
                 readDollar(into: &word, isInDoubleQuotes: true)
-            case "`":
+            case 0x60:
                 readBackquote(into: &word)
             default:
-                word.text.unicodeScalars.append(scalar)
-                index += 1
+                break
             }
         }
     }
 
-    private func readDollar(into word: inout ShellWord, isInDoubleQuotes: Bool) {
+    private mutating func readDollar(into word: inout ShellWord, isInDoubleQuotes: Bool) {
         let start = index
         index += 1
-        switch current {
-        case "(":
+        guard index < count else {
+            word.text.append("$")
+            return
+        }
+        let next = base[index]
+        switch next {
+        case 0x28:
             index += 1
             _ = parseList(isNested: true)
             word.isLiteral = false
             appendSource(from: start, to: &word)
-        case "{":
+        case 0x7B:
             var depth = 0
-            while let scalar = current {
+            while index < count {
+                let b = base[index]
                 index += 1
-                if scalar == "{" { depth += 1 }
-                if scalar == "}" {
+                if b == 0x7B { depth += 1 }
+                else if b == 0x7D {
                     depth -= 1
                     if depth == 0 { break }
                 }
             }
             word.isLiteral = false
             appendSource(from: start, to: &word)
-        case "'" where !isInDoubleQuotes:
+        case 0x27 where !isInDoubleQuotes:
             word.isUnquoted = false
             index += 1
-            while let scalar = current, scalar != "'" {
-                if scalar == "\\", let escaped = self.scalar(at: 1) {
-                    word.text.unicodeScalars.append(escaped == "n" ? "\n" : escaped == "t" ? "\t" : escaped)
-                    index += 2
+            while index < count, base[index] != 0x27 {
+                if base[index] == 0x5C, index + 1 < count {
+                    let esc = base[index + 1]
+                    if esc == 0x6E {
+                        word.text.append("\n")
+                        index += 2
+                    } else if esc == 0x74 {
+                        word.text.append("\t")
+                        index += 2
+                    } else {
+                        index += 1
+                        let s = index
+                        advanceOneScalar()
+                        word.text += sliceString(s, index)
+                    }
                 } else {
-                    word.text.unicodeScalars.append(scalar)
-                    index += 1
+                    let s = index
+                    while index < count, base[index] != 0x27, base[index] != 0x5C { index += 1 }
+                    word.text += sliceString(s, index)
                 }
             }
-            index += 1
-        case let scalar? where scalar == "_" || scalar.properties.isAlphabetic:
-            while let next = current, next == "_" || next.properties.isAlphabetic || ("0"..."9").contains(next) {
-                index += 1
-            }
+            if index < count { index += 1 }
+        case _ where isVarStart(at: index):
+            advanceOneScalar()
+            while index < count, isVarContinue(at: index) { advanceOneScalar() }
             word.isLiteral = false
             appendSource(from: start, to: &word)
-        case let scalar? where "0123456789?#@*!$-".unicodeScalars.contains(scalar):
+        case 0x30...0x39, 0x3F, 0x23, 0x40, 0x2A, 0x21, 0x24, 0x2D:
             index += 1
             word.isLiteral = false
             appendSource(from: start, to: &word)
         default:
-            word.text.unicodeScalars.append("$")
+            word.text.append("$")
         }
     }
 
-    private func readBackquote(into word: inout ShellWord) {
+    private mutating func readBackquote(into word: inout ShellWord) {
         let start = index
         index += 1
-        while let scalar = current, scalar != "`" {
-            index += scalar == "\\" ? 2 : 1
+        while index < count, base[index] != 0x60 {
+            if base[index] == 0x5C {
+                index += 1
+                if index < count { advanceOneScalar() }
+            } else {
+                index += 1
+            }
         }
-        index = min(index + 1, scalars.count)
+        if index < count { index += 1 }
         word.isLiteral = false
         appendSource(from: start, to: &word)
     }
 
     private func appendSource(from start: Int, to word: inout ShellWord) {
-        word.text.unicodeScalars.append(contentsOf: scalars[start..<min(index, scalars.count)])
+        let end = min(index, count)
+        if end > start { word.text += sliceString(start, end) }
+    }
+
+    @inline(__always)
+    private mutating func advanceOneScalar() {
+        let b = base[index]
+        if b < 0x80 { index += 1 }
+        else if b < 0xE0 { index = min(index + 2, count) }
+        else if b < 0xF0 { index = min(index + 3, count) }
+        else { index = min(index + 4, count) }
+    }
+
+    private func decodeScalar(at pos: Int) -> Unicode.Scalar? {
+        guard pos < count else { return nil }
+        let b0 = base[pos]
+        if b0 < 0x80 { return Unicode.Scalar(b0) }
+        let end = min(pos + 4, count)
+        var iter = UnsafeBufferPointer(start: base.advanced(by: pos), count: end - pos).makeIterator()
+        var codec = UTF8()
+        if case .scalarValue(let scalar) = codec.decode(&iter) { return scalar }
+        return nil
+    }
+
+    @inline(__always)
+    private func isVarStart(at pos: Int) -> Bool {
+        let b = base[pos]
+        if b < 0x80 {
+            return b == 0x5F || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
+        }
+        return decodeScalar(at: pos)?.properties.isAlphabetic ?? false
+    }
+
+    @inline(__always)
+    private func isVarContinue(at pos: Int) -> Bool {
+        let b = base[pos]
+        if b < 0x80 {
+            return b == 0x5F || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39)
+        }
+        return decodeScalar(at: pos)?.properties.isAlphabetic ?? false
     }
 }

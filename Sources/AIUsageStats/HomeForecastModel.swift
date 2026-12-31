@@ -156,6 +156,8 @@ enum HomeForecastModel {
         let accountSegments = accounts.map { byAccount[$0] ?? [] }
         guard accountSegments.allSatisfy({ !$0.isEmpty }) else { return [] }
         let count = Int(now.timeIntervalSince(start) / historyStep)
+        var segCursors = Array(repeating: 0, count: accountSegments.count)
+        var pointCursors = Array(repeating: 0, count: accountSegments.count)
         var runs: [[QuotaHistoryPoint]] = []
         var run: [QuotaHistoryPoint] = []
         var previousSegments: [Int]?
@@ -163,11 +165,19 @@ enum HomeForecastModel {
             let date = now.addingTimeInterval(-Double(step) * historyStep)
             var total = 0.0
             var indices: [Int] = []
-            for segments in accountSegments {
-                guard let index = segments.firstIndex(where: { covers($0, date) }),
-                      let value = value(of: segments[index], at: date) else { break }
-                indices.append(index)
-                total += value
+            indices.reserveCapacity(accountSegments.count)
+            for accountIdx in accountSegments.indices {
+                let segs = accountSegments[accountIdx]
+                var sIdx = segCursors[accountIdx]
+                while sIdx < segs.count, let lastDate = segs[sIdx].points.last?.date, lastDate < date {
+                    sIdx += 1
+                    pointCursors[accountIdx] = 0
+                }
+                segCursors[accountIdx] = sIdx
+                guard sIdx < segs.count, covers(segs[sIdx], date),
+                      let val = advancingValue(of: segs[sIdx], at: date, cursor: &pointCursors[accountIdx]) else { break }
+                indices.append(sIdx)
+                total += val
             }
             guard indices.count == accountSegments.count else {
                 if !run.isEmpty { runs.append(run) }
@@ -194,6 +204,8 @@ enum HomeForecastModel {
         guard accountSegments.contains(where: { !$0.isEmpty }) else { return [] }
 
         let dates = sampleDates(from: start, to: now, step: step)
+        var segCursors = Array(repeating: 0, count: accountSegments.count)
+        var pointCursors = Array(repeating: 0, count: accountSegments.count)
         var runs: [[QuotaHistoryPoint]] = []
         var run: [QuotaHistoryPoint] = []
         var previousSignature: [Int?]?
@@ -203,10 +215,17 @@ enum HomeForecastModel {
             var activeCount = 0
             var signature: [Int?] = []
             signature.reserveCapacity(accountSegments.count)
-            for segmentsForAccount in accountSegments {
-                if let index = segmentsForAccount.firstIndex(where: { covers($0, date) }),
-                   let val = value(of: segmentsForAccount[index], at: date) {
-                    signature.append(index)
+            for accountIdx in accountSegments.indices {
+                let segs = accountSegments[accountIdx]
+                var sIdx = segCursors[accountIdx]
+                while sIdx < segs.count, let lastDate = segs[sIdx].points.last?.date, lastDate < date {
+                    sIdx += 1
+                    pointCursors[accountIdx] = 0
+                }
+                segCursors[accountIdx] = sIdx
+                if sIdx < segs.count, covers(segs[sIdx], date),
+                   let val = advancingValue(of: segs[sIdx], at: date, cursor: &pointCursors[accountIdx]) {
+                    signature.append(sIdx)
                     total += val
                     activeCount += 1
                 } else {
@@ -244,15 +263,34 @@ enum HomeForecastModel {
             guard clippedEnd >= clippedStart else { continue }
 
             var run: [QuotaHistoryPoint] = []
+            var cursor = 0
             let dates = sampleDates(from: clippedStart, to: clippedEnd, step: step)
+            run.reserveCapacity(dates.count)
             for date in dates {
-                if let remaining = value(of: segment, at: date) {
+                if let remaining = advancingValue(of: segment, at: date, cursor: &cursor) {
                     run.append(QuotaHistoryPoint(date: date, remainingPercent: remaining))
                 }
             }
             if !run.isEmpty { runs.append(run) }
         }
         return runs
+    }
+
+    private static func advancingValue(of segment: QuotaHistorySegment, at date: Date, cursor: inout Int) -> Double? {
+        let points = segment.points
+        let count = points.count
+        guard count > 0 else { return nil }
+        while cursor < count && points[cursor].date <= date {
+            cursor += 1
+        }
+        if cursor >= count { return points[count - 1].remainingPercent }
+        guard cursor > 0 else { return nil }
+        let earlier = points[cursor - 1]
+        let later = points[cursor]
+        let span = later.date.timeIntervalSince(earlier.date)
+        guard span > 0 else { return later.remainingPercent }
+        let share = date.timeIntervalSince(earlier.date) / span
+        return earlier.remainingPercent + (later.remainingPercent - earlier.remainingPercent) * share
     }
 
     private static func sampleDates(from start: Date, to end: Date, step: TimeInterval) -> [Date] {
@@ -277,24 +315,6 @@ enum HomeForecastModel {
     private static func covers(_ segment: QuotaHistorySegment, _ date: Date) -> Bool {
         guard let first = segment.points.first, let last = segment.points.last else { return false }
         return first.date <= date && date <= last.date
-    }
-
-    private static func value(of segment: QuotaHistorySegment, at date: Date) -> Double? {
-        var low = 0
-        var high = segment.points.count
-        while low < high {
-            let middle = (low + high) / 2
-            if segment.points[middle].date > date { high = middle } else { low = middle + 1 }
-        }
-        let after = low
-        guard after < segment.points.count else { return segment.points.last?.remainingPercent }
-        guard after > 0 else { return nil }
-        let earlier = segment.points[after - 1]
-        let later = segment.points[after]
-        let span = later.date.timeIntervalSince(earlier.date)
-        guard span > 0 else { return later.remainingPercent }
-        let share = date.timeIntervalSince(earlier.date) / span
-        return earlier.remainingPercent + (later.remainingPercent - earlier.remainingPercent) * share
     }
 
     private static func forecast(_ provider: ProviderQuotaOverview, overview: UsageOverview, readings: [QuotaReading],

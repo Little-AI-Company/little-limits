@@ -1,9 +1,16 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 public struct AntigravityLogParser: Sendable {
     private let sessionID: String
     private let projectKeySalt: [UInt8]
     private var projectKeys: [String: String] = [:]
+    private var lastCwdBytes: [UInt8] = []
+    private var lastProjectKey: String?
     private var sessionProjectKey: String?
 
     private var responses: [ResponseDraft] = []
@@ -21,28 +28,144 @@ public struct AntigravityLogParser: Sendable {
     }
 
     public mutating func consume(line: Data, at byteOffset: Int64) {
-        endOfInput = max(endOfInput, byteOffset + Int64(line.count) + (line.last == 0x0A ? 0 : 1))
-        guard let entry = try? JSONDecoder().decode(TranscriptLine.self, from: line),
-              let timestampText = entry.createdAt,
-              let timestamp = Self.parseTimestamp(timestampText) else { return }
+        line.withUnsafeBytes { raw in
+            consume(line: raw.bindMemory(to: UInt8.self), at: byteOffset)
+        }
+    }
 
-        if let cwd = entry.cwd, !cwd.isEmpty {
-            sessionProjectKey = projectKey(for: cwd)
+    public mutating func consume(line: UnsafeBufferPointer<UInt8>, at byteOffset: Int64) {
+        let count = line.count
+        let trailingNewline = count > 0 && line[count - 1] == 0x0A
+        endOfInput = max(endOfInput, byteOffset + Int64(count) + (trailingNewline ? 0 : 1))
+        guard count >= 2 else { return }
+
+        var scanner = UTF8JSONScanner(buffer: line)
+        var stepIndex: Int?
+        var entryType: AGEntryType = .unknown
+        var timestamp: Date?
+        var model: String?
+        var outputTokens: Int?
+        var thinkingTokens: Int?
+        var cwdSlice: UTF8Slice?
+        var contentSlice: UTF8Slice?
+        var toolCalls: [ParsedToolCall]?
+        var deferredToolCallsRange: (Int, Int)?
+        let hasPendingTasks = !commandIndexByTaskID.isEmpty
+
+        let ok = scanner.scanObject { key, s in
+            if key.equals("step_index") {
+                let (valid, val) = s.readOptionalInt()
+                guard valid else { return false }
+                stepIndex = val
+                return true
+            }
+            if key.equals("type") {
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                if let slice {
+                    if slice.equals("USER_INPUT") { entryType = .userInput }
+                    else if slice.equals("PLANNER_RESPONSE") { entryType = .plannerResponse }
+                    else if slice.equals("GENERIC") { entryType = .generic }
+                    else { entryType = .other }
+                }
+                return true
+            }
+            if key.equals("created_at") {
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                if let slice {
+                    if !slice.hasEscape {
+                        timestamp = FastISO8601.parse(slice.rawBuffer)
+                    } else if let str = slice.decodeString() {
+                        timestamp = str.utf8.withContiguousStorageIfAvailable { FastISO8601.parse($0) }
+                            ?? Self.parseTimestamp(str)
+                    }
+                }
+                return true
+            }
+            if key.equals("model") {
+                let (valid, val) = s.readOptionalString()
+                guard valid else { return false }
+                model = val
+                return true
+            }
+            if key.equals("output_tokens") {
+                let (valid, val) = s.readOptionalInt()
+                guard valid else { return false }
+                outputTokens = val
+                return true
+            }
+            if key.equals("thinking_tokens") {
+                let (valid, val) = s.readOptionalInt()
+                guard valid else { return false }
+                thinkingTokens = val
+                return true
+            }
+            if key.equals("cwd") {
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                cwdSlice = slice
+                return true
+            }
+            if key.equals("content") {
+                if entryType == .plannerResponse || ((entryType == .userInput || entryType == .other) && !hasPendingTasks) {
+                    return s.skipValue()
+                }
+                if entryType == .generic, !hasPendingTasks,
+                   let stepIndex, commandIndexByResultStep[stepIndex] == nil {
+                    return s.skipValue()
+                }
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                contentSlice = slice
+                return true
+            }
+            if key.equals("tool_calls") {
+                if entryType == .userInput || entryType == .generic || entryType == .other {
+                    return s.skipValue()
+                }
+                s.skipWhitespace()
+                guard s.pos < s.count else { return false }
+                guard s.base[s.pos] == 0x5B else { return s.skipValue() }
+                if entryType == .plannerResponse {
+                    return Self.parseToolCalls(&s, into: &toolCalls)
+                } else {
+                    let start = s.pos
+                    guard s.skipValue() else { return false }
+                    deferredToolCallsRange = (start, s.pos)
+                    return true
+                }
+            }
+            return s.skipValue()
         }
 
-        switch entry.type {
-        case "USER_INPUT":
-            turn = Turn(id: "\(sessionID):\(entry.stepIndex.map(String.init) ?? "offset-\(byteOffset)")",
+        guard ok, scanner.isAtEnd(), let timestamp else { return }
+
+        if let cwdSlice, cwdSlice.count > 0, let key = projectKey(for: cwdSlice) {
+            sessionProjectKey = key
+        }
+
+        switch entryType {
+        case .userInput:
+            turn = Turn(id: "\(sessionID):\(stepIndex.map(String.init) ?? "offset-\(byteOffset)")",
                         startOffset: byteOffset)
-            if let content = entry.content {
+            if hasPendingTasks, let contentSlice, Self.mayContainBackgroundTask(contentSlice),
+               let content = contentSlice.decodeString() {
                 resolveBackgroundTasks(in: content)
             }
-        case "PLANNER_RESPONSE":
-            consumePlannerResponse(entry, at: byteOffset, timestamp: timestamp)
-        case "GENERIC":
-            consumeToolResult(entry, timestamp: timestamp)
-        default:
-            if let content = entry.content {
+        case .plannerResponse:
+            if toolCalls == nil, let (start, end) = deferredToolCallsRange {
+                var sub = UTF8JSONScanner(base: scanner.base, start: start, end: end)
+                _ = Self.parseToolCalls(&sub, into: &toolCalls)
+            }
+            consumePlannerResponse(stepIndex: stepIndex, model: model, outputTokens: outputTokens,
+                                   thinkingTokens: thinkingTokens, toolCalls: toolCalls ?? [],
+                                   at: byteOffset, timestamp: timestamp)
+        case .generic:
+            consumeToolResult(stepIndex: stepIndex, contentSlice: contentSlice, timestamp: timestamp)
+        case .other, .unknown:
+            if hasPendingTasks, let contentSlice, Self.mayContainBackgroundTask(contentSlice),
+               let content = contentSlice.decodeString() {
                 resolveBackgroundTasks(in: content)
             }
         }
@@ -80,15 +203,94 @@ public struct AntigravityLogParser: Sendable {
                               resumeByteOffset: turn?.startOffset ?? endOfInput)
     }
 
-    private mutating func consumePlannerResponse(_ entry: TranscriptLine, at byteOffset: Int64, timestamp: Date) {
-        guard let rawModel = entry.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+    private static func parseToolCalls(_ s: inout UTF8JSONScanner, into target: inout [ParsedToolCall]?) -> Bool {
+        var calls: [ParsedToolCall] = []
+        let ok = s.scanArray { arrS in
+            arrS.skipWhitespace()
+            guard arrS.pos < arrS.count else { return false }
+            guard arrS.base[arrS.pos] == 0x7B else {
+                calls.append(ParsedToolCall())
+                return arrS.skipValue()
+            }
+            var call = ParsedToolCall()
+            let objOk = arrS.scanObject { key, cs in
+                if key.equals("name") {
+                    let (valid, val) = cs.readOptionalString()
+                    guard valid else { return false }
+                    call.name = val
+                    return true
+                }
+                if key.equals("args") {
+                    cs.skipWhitespace()
+                    guard cs.pos < cs.count else { return false }
+                    guard cs.base[cs.pos] == 0x7B else { return cs.skipValue() }
+                    var primaryCommand: String?
+                    var secondaryCommand: String?
+                    var fallbackCommand: String?
+                    var primaryCwd: String?
+                    var secondaryCwd: String?
+                    let argsOk = cs.scanObject { aKey, aS in
+                        if aKey.equals("CommandLine") {
+                            let (valid, val) = aS.readOptionalString()
+                            guard valid else { return false }
+                            primaryCommand = val
+                            return true
+                        }
+                        if aKey.equals("command_line") {
+                            let (valid, val) = aS.readOptionalString()
+                            guard valid else { return false }
+                            secondaryCommand = val
+                            return true
+                        }
+                        if aKey.equals("command") {
+                            let (valid, val) = aS.readOptionalString()
+                            guard valid else { return false }
+                            fallbackCommand = val
+                            return true
+                        }
+                        if aKey.equals("Cwd") {
+                            let (valid, val) = aS.readOptionalString()
+                            guard valid else { return false }
+                            primaryCwd = val
+                            return true
+                        }
+                        if aKey.equals("cwd") {
+                            let (valid, val) = aS.readOptionalString()
+                            guard valid else { return false }
+                            secondaryCwd = val
+                            return true
+                        }
+                        return aS.skipValue()
+                    }
+                    guard argsOk else { return false }
+                    if let rawCommand = primaryCommand ?? secondaryCommand ?? fallbackCommand {
+                        call.commandLine = Self.unwrapCompactJSONString(rawCommand)
+                    }
+                    if let rawCwd = primaryCwd ?? secondaryCwd {
+                        call.cwd = Self.unwrapCompactJSONString(rawCwd)
+                    }
+                    return true
+                }
+                return cs.skipValue()
+            }
+            guard objOk else { return false }
+            calls.append(call)
+            return true
+        }
+        if ok { target = calls }
+        return ok
+    }
+
+    private mutating func consumePlannerResponse(stepIndex: Int?, model: String?, outputTokens: Int?,
+                                                 thinkingTokens: Int?, toolCalls calls: [ParsedToolCall],
+                                                 at byteOffset: Int64, timestamp: Date) {
+        guard let rawModel = model?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawModel.isEmpty, rawModel != "<synthetic>" else { return }
         if turn == nil {
             turn = Turn(id: "\(sessionID):offset-\(byteOffset)", startOffset: byteOffset)
         }
         let turnID = turn?.id ?? "\(sessionID):offset-\(byteOffset)"
-        let responseID = "\(sessionID):\(entry.stepIndex.map(String.init) ?? "offset-\(byteOffset)")"
-        let calls = entry.toolCalls ?? []
+        let responseID = "\(sessionID):\(stepIndex.map(String.init) ?? "offset-\(byteOffset)")"
         var callProjectKey: String?
         for call in calls {
             if let cwd = call.cwd, !cwd.isEmpty {
@@ -98,13 +300,13 @@ public struct AntigravityLogParser: Sendable {
             }
         }
         let responseSlot: Int
-        if let step = entry.stepIndex, let existing = responseIndexByStep[step] {
+        if let step = stepIndex, let existing = responseIndexByStep[step] {
             responseSlot = existing
             responses[existing] = ResponseDraft(
                 responseID: responseID, turnID: turnID, model: rawModel,
                 projectKey: callProjectKey ?? sessionProjectKey,
                 startedAt: timestamp, completedAt: responses[existing].completedAt,
-                outputTokens: entry.outputTokens, thinkingTokens: entry.thinkingTokens,
+                outputTokens: outputTokens, thinkingTokens: thinkingTokens,
                 toolCallCount: calls.count)
         } else {
             responseSlot = responses.count
@@ -112,9 +314,9 @@ public struct AntigravityLogParser: Sendable {
                 responseID: responseID, turnID: turnID, model: rawModel,
                 projectKey: callProjectKey ?? sessionProjectKey,
                 startedAt: timestamp, completedAt: nil,
-                outputTokens: entry.outputTokens, thinkingTokens: entry.thinkingTokens,
+                outputTokens: outputTokens, thinkingTokens: thinkingTokens,
                 toolCallCount: calls.count))
-            if let step = entry.stepIndex {
+            if let step = stepIndex {
                 responseIndexByStep[step] = responseSlot
             }
         }
@@ -122,7 +324,7 @@ public struct AntigravityLogParser: Sendable {
         for (offset, call) in calls.enumerated() {
             guard call.name == "run_command", let command = call.commandLine, !command.isEmpty else { continue }
             let commandID = "\(responseID):\(offset)"
-            let resultStep = entry.stepIndex.map { $0 + 1 + offset }
+            let resultStep = stepIndex.map { $0 + 1 + offset }
             if let resultStep, let existing = commandIndexByResultStep[resultStep] {
                 commands[existing] = CommandDraft(
                     commandID: commandID, responseID: responseID, model: rawModel,
@@ -143,8 +345,8 @@ public struct AntigravityLogParser: Sendable {
         _ = responseSlot
     }
 
-    private mutating func consumeToolResult(_ entry: TranscriptLine, timestamp: Date) {
-        if let step = entry.stepIndex {
+    private mutating func consumeToolResult(stepIndex: Int?, contentSlice: UTF8Slice?, timestamp: Date) {
+        if let step = stepIndex {
             if let parentIndex = responseIndexByStep[step - 1],
                responses[parentIndex].completedAt == nil,
                timestamp >= responses[parentIndex].startedAt {
@@ -152,18 +354,81 @@ public struct AntigravityLogParser: Sendable {
             }
             if let commandIndex = commandIndexByResultStep[step] {
                 commands[commandIndex].executedAt = timestamp
-                if let content = entry.content {
-                    if let code = Self.parseExitCode(in: content) {
+                if let contentSlice {
+                    if let code = Self.parseExitCodeRaw(in: contentSlice) {
                         commands[commandIndex].succeeded = (code == 0)
-                    } else if let taskID = Self.parseBackgroundTaskID(in: content) {
+                    } else if let taskID = Self.parseBackgroundTaskIDRaw(in: contentSlice) {
                         commandIndexByTaskID[taskID] = commandIndex
+                    } else if contentSlice.hasEscape, Self.containsUnicodeEscape(contentSlice),
+                              let content = contentSlice.decodeString() {
+                        if let code = Self.parseExitCode(in: content) {
+                            commands[commandIndex].succeeded = (code == 0)
+                        } else if let taskID = Self.parseBackgroundTaskID(in: content) {
+                            commandIndexByTaskID[taskID] = commandIndex
+                        }
                     }
                 }
             }
         }
-        if let content = entry.content {
+        if !commandIndexByTaskID.isEmpty, let contentSlice, Self.mayContainBackgroundTask(contentSlice),
+           let content = contentSlice.decodeString() {
             resolveBackgroundTasks(in: content)
         }
+    }
+
+    private static func containsBytes(_ slice: UTF8Slice, _ needle: StaticString) -> UnsafePointer<UInt8>? {
+        let len = slice.count
+        let nLen = needle.utf8CodeUnitCount
+        guard len >= nLen else { return nil }
+        guard let found = memmem(slice.base.advanced(by: slice.start), len, needle.utf8Start, nLen) else { return nil }
+        return UnsafePointer(found.assumingMemoryBound(to: UInt8.self))
+    }
+
+    private static func containsUnicodeEscape(_ slice: UTF8Slice) -> Bool {
+        containsBytes(slice, "\\u") != nil
+    }
+
+    private static func mayContainBackgroundTask(_ slice: UTF8Slice) -> Bool {
+        containsBytes(slice, "Task id ") != nil || (slice.hasEscape && containsUnicodeEscape(slice))
+    }
+
+    private static func parseExitCodeRaw(in slice: UTF8Slice) -> Int? {
+        let marker: StaticString = "Command exited with code "
+        guard let found = containsBytes(slice, marker) else { return nil }
+        let start = slice.base.distance(to: found) + marker.utf8CodeUnitCount
+        let end = slice.start + slice.count
+        var pos = start
+        var negative = false
+        if pos < end, slice.base[pos] == 0x2D {
+            negative = true
+            pos += 1
+        }
+        let digitStart = pos
+        var value = 0
+        while pos < end {
+            let b = slice.base[pos]
+            guard b >= 0x30 && b <= 0x39 else { break }
+            value = value * 10 + Int(b - 0x30)
+            pos += 1
+        }
+        guard pos > digitStart else { return nil }
+        return negative ? -value : value
+    }
+
+    private static func parseBackgroundTaskIDRaw(in slice: UTF8Slice) -> String? {
+        let marker: StaticString = "Tool is running as a background task with task id: "
+        guard let found = containsBytes(slice, marker) else { return nil }
+        let start = slice.base.distance(to: found) + marker.utf8CodeUnitCount
+        let end = slice.start + slice.count
+        var pos = start
+        while pos < end {
+            let b = slice.base[pos]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x5C { break }
+            pos += 1
+        }
+        guard pos > start else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: slice.base.advanced(by: start), count: pos - start),
+                      as: UTF8.self)
     }
 
     private mutating func resolveBackgroundTasks(in content: String) {
@@ -184,6 +449,28 @@ public struct AntigravityLogParser: Sendable {
             }
             remainder = tail
         }
+    }
+
+    private mutating func projectKey(for slice: UTF8Slice) -> String? {
+        if !slice.hasEscape {
+            if let lastProjectKey, slice.equalsBytes(lastCwdBytes) {
+                return lastProjectKey
+            }
+            guard let workingDirectory = slice.decodeString(), !workingDirectory.isEmpty else { return nil }
+            let key: String
+            if let existing = projectKeys[workingDirectory] {
+                key = existing
+            } else {
+                key = ProjectKey.make(workingDirectoryUTF8: slice.rawBuffer, salt: projectKeySalt)
+                projectKeys[workingDirectory] = key
+            }
+            lastCwdBytes.removeAll(keepingCapacity: true)
+            lastCwdBytes.append(contentsOf: slice.rawBuffer)
+            lastProjectKey = key
+            return key
+        }
+        guard let workingDirectory = slice.decodeString(), !workingDirectory.isEmpty else { return nil }
+        return projectKey(for: workingDirectory)
     }
 
     private mutating func projectKey(for workingDirectory: String) -> String {
@@ -217,12 +504,37 @@ public struct AntigravityLogParser: Sendable {
         return id.isEmpty ? nil : String(id)
     }
 
+    private static func unwrapCompactJSONString(_ value: String) -> String {
+        var copy = value
+        let decoded: String? = copy.withUTF8 { buffer in
+            guard buffer.count >= 2, buffer[0] == 0x22, buffer[buffer.count - 1] == 0x22 else { return nil }
+            var s = UTF8JSONScanner(buffer: buffer)
+            guard let result = s.readString(), s.isAtEnd() else { return nil }
+            return result
+        }
+        return decoded ?? value
+    }
+
     private static func parseTimestamp(_ text: String) -> Date? {
         if let date = try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) {
             return date
         }
         return try? Date(text, strategy: Date.ISO8601FormatStyle())
     }
+}
+
+private enum AGEntryType {
+    case unknown
+    case userInput
+    case plannerResponse
+    case generic
+    case other
+}
+
+private struct ParsedToolCall {
+    var name: String?
+    var commandLine: String?
+    var cwd: String?
 }
 
 private struct Turn: Sendable {
@@ -250,89 +562,4 @@ private struct CommandDraft: Sendable {
     var executedAt: Date
     var succeeded: Bool?
     let command: String
-}
-
-// MARK: - Log line shape
-
-private struct TranscriptLine: Decodable {
-    let stepIndex: Int?
-    let source: String?
-    let type: String?
-    let createdAt: String?
-    let model: String?
-    let outputTokens: Int?
-    let thinkingTokens: Int?
-    let content: String?
-    let cwd: String?
-    let toolCalls: [TranscriptToolCall]?
-
-    private enum CodingKeys: String, CodingKey {
-        case source, type, model, content, cwd
-        case stepIndex = "step_index"
-        case createdAt = "created_at"
-        case outputTokens = "output_tokens"
-        case thinkingTokens = "thinking_tokens"
-        case toolCalls = "tool_calls"
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        stepIndex = container.lenient(Int.self, .stepIndex)
-        source = container.lenient(String.self, .source)
-        type = container.lenient(String.self, .type)
-        createdAt = container.lenient(String.self, .createdAt)
-        model = container.lenient(String.self, .model)
-        outputTokens = container.lenient(Int.self, .outputTokens)
-        thinkingTokens = container.lenient(Int.self, .thinkingTokens)
-        content = container.lenient(String.self, .content)
-        cwd = container.lenient(String.self, .cwd)
-        toolCalls = container.lenient([TranscriptToolCall].self, .toolCalls)
-    }
-}
-
-private struct TranscriptToolCall: Decodable {
-    let name: String?
-    let commandLine: String?
-    let cwd: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case name, args
-    }
-
-    private enum ArgKeys: String, CodingKey {
-        case commandLine = "CommandLine"
-        case lowerCommandLine = "command_line"
-        case command
-        case cwd = "Cwd"
-        case lowerCwd = "cwd"
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try? decoder.container(keyedBy: CodingKeys.self)
-        name = container?.lenient(String.self, .name)
-        let args = try? container?.nestedContainer(keyedBy: ArgKeys.self, forKey: .args)
-        let primaryCommand = args?.lenient(String.self, .commandLine)
-        let secondaryCommand = args?.lenient(String.self, .lowerCommandLine)
-        let fallbackCommand = args?.lenient(String.self, .command)
-        let rawCommand = primaryCommand ?? secondaryCommand ?? fallbackCommand
-        commandLine = rawCommand.map(Self.unwrapCompactJSONString)
-        let primaryCwd = args?.lenient(String.self, .cwd)
-        let secondaryCwd = args?.lenient(String.self, .lowerCwd)
-        let rawCwd = primaryCwd ?? secondaryCwd
-        cwd = rawCwd.map(Self.unwrapCompactJSONString)
-    }
-
-    private static func unwrapCompactJSONString(_ value: String) -> String {
-        guard value.count >= 2, value.first == "\"", value.last == "\"",
-              let decoded = try? JSONDecoder().decode(String.self, from: Data(value.utf8)) else {
-            return value
-        }
-        return decoded
-    }
-}
-
-private extension KeyedDecodingContainer {
-    func lenient<Value: Decodable>(_ type: Value.Type, _ key: Key) -> Value? {
-        (try? decodeIfPresent(type, forKey: key)) ?? nil
-    }
 }

@@ -3,6 +3,8 @@ import Foundation
 public struct ClaudeLogParser: Sendable {
     private let projectKeySalt: [UInt8]
     private var projectKeys: [String: String] = [:]
+    private var lastCwdBytes: [UInt8] = []
+    private var lastProjectKey: String?
 
     private var responses: [String: ResponseState] = [:]
     private var responseOrder: [String] = []
@@ -19,14 +21,364 @@ public struct ClaudeLogParser: Sendable {
     }
 
     public mutating func consume(line: Data, at byteOffset: Int64) {
-        endOfInput = max(endOfInput, byteOffset + Int64(line.count) + (line.last == 0x0A ? 0 : 1))
-        guard let entry = try? JSONDecoder().decode(LogLine.self, from: line),
-              let timestampText = entry.timestamp,
-              let timestamp = Self.parseTimestamp(timestampText) else { return }
-        switch entry.type {
-        case "user": consumeUser(entry, at: byteOffset, timestamp: timestamp)
-        case "assistant": consumeAssistant(entry, at: byteOffset, timestamp: timestamp)
-        default: return
+        line.withUnsafeBytes { raw in
+            consume(line: raw.bindMemory(to: UInt8.self), at: byteOffset)
+        }
+    }
+
+    public mutating func consume(line: UnsafeBufferPointer<UInt8>, at byteOffset: Int64) {
+        let count = line.count
+        let trailingNewline = count > 0 && line[count - 1] == 0x0A
+        endOfInput = max(endOfInput, byteOffset + Int64(count) + (trailingNewline ? 0 : 1))
+        guard count >= 2 else { return }
+
+        var scanner = UTF8JSONScanner(buffer: line)
+        var entryType: EntryType = .unknown
+        var ignoreLine = false
+        var uuidSlice: UTF8Slice?
+        var timestamp: Date?
+        var sessionIDSlice: UTF8Slice?
+        var cwdSlice: UTF8Slice?
+        var isMeta = false
+        var isCompactSummary = false
+
+        var hasMessage = false
+        var messageIDSlice: UTF8Slice?
+        var modelSlice: UTF8Slice?
+        var stopReasonSlice: UTF8Slice?
+        var hasOutputTokens = false
+        var outputTokens = 0
+        var hasThinkingTokens = false
+        var thinkingTokens = 0
+        var hasContent = false
+        var hasToolResult = false
+        var toolResults: [(id: String, isError: Bool)] = []
+        var toolUses: [(id: String, isBash: Bool, command: String?)] = []
+
+        let parsed = scanner.scanObject { key, s in
+            if key.equals("type") {
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                if let slice {
+                    if slice.equals("user") {
+                        entryType = .user
+                        if isMeta || isCompactSummary {
+                            ignoreLine = true
+                            return false
+                        }
+                    } else if slice.equals("assistant") {
+                        entryType = .assistant
+                    } else {
+                        ignoreLine = true
+                        return false
+                    }
+                }
+                return true
+            }
+            if key.equals("timestamp") {
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                if let slice {
+                    if !slice.hasEscape {
+                        timestamp = FastISO8601.parse(slice.rawBuffer)
+                    } else if let str = slice.decodeString() {
+                        timestamp = str.utf8.withContiguousStorageIfAvailable { FastISO8601.parse($0) }
+                            ?? Self.parseTimestamp(str)
+                    }
+                }
+                return true
+            }
+            if key.equals("uuid") {
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                uuidSlice = slice
+                return true
+            }
+            if key.equals("sessionId") {
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                sessionIDSlice = slice
+                return true
+            }
+            if key.equals("cwd") {
+                let (valid, slice) = s.readOptionalStringSlice()
+                guard valid else { return false }
+                cwdSlice = slice
+                return true
+            }
+            if key.equals("isMeta") {
+                let (valid, value) = s.readOptionalBool()
+                guard valid else { return false }
+                if value == true {
+                    isMeta = true
+                    if entryType == .user {
+                        ignoreLine = true
+                        return false
+                    }
+                }
+                return true
+            }
+            if key.equals("isCompactSummary") {
+                let (valid, value) = s.readOptionalBool()
+                guard valid else { return false }
+                if value == true {
+                    isCompactSummary = true
+                    if entryType == .user {
+                        ignoreLine = true
+                        return false
+                    }
+                }
+                return true
+            }
+            if key.equals("message") {
+                s.skipWhitespace()
+                guard s.pos < s.count else { return false }
+                guard s.base[s.pos] == 0x7B else { return s.skipValue() }
+                hasMessage = true
+                return s.scanObject { mKey, ms in
+                    if mKey.equals("id") {
+                        let (valid, slice) = ms.readOptionalStringSlice()
+                        guard valid else { return false }
+                        messageIDSlice = slice
+                        return true
+                    }
+                    if mKey.equals("model") {
+                        let (valid, slice) = ms.readOptionalStringSlice()
+                        guard valid else { return false }
+                        modelSlice = slice
+                        if entryType == .assistant, let slice, slice.equals("<synthetic>") {
+                            ignoreLine = true
+                            return false
+                        }
+                        return true
+                    }
+                    if mKey.equals("stop_reason") {
+                        let (valid, slice) = ms.readOptionalStringSlice()
+                        guard valid else { return false }
+                        stopReasonSlice = slice
+                        return true
+                    }
+                    if mKey.equals("usage") {
+                        ms.skipWhitespace()
+                        guard ms.pos < ms.count else { return false }
+                        guard ms.base[ms.pos] == 0x7B else { return ms.skipValue() }
+                        return ms.scanObject { uKey, us in
+                            if uKey.equals("output_tokens") {
+                                let (valid, value) = us.readOptionalInt()
+                                guard valid else { return false }
+                                if let value {
+                                    hasOutputTokens = true
+                                    outputTokens = value
+                                }
+                                return true
+                            }
+                            if uKey.equals("output_tokens_details") {
+                                us.skipWhitespace()
+                                guard us.pos < us.count else { return false }
+                                guard us.base[us.pos] == 0x7B else { return us.skipValue() }
+                                return us.scanObject { dKey, ds in
+                                    if dKey.equals("thinking_tokens") {
+                                        let (valid, value) = ds.readOptionalInt()
+                                        guard valid else { return false }
+                                        if let value {
+                                            hasThinkingTokens = true
+                                            thinkingTokens = value
+                                        }
+                                        return true
+                                    }
+                                    return ds.skipValue()
+                                }
+                            }
+                            return us.skipValue()
+                        }
+                    }
+                    if mKey.equals("content") {
+                        ms.skipWhitespace()
+                        guard ms.pos < ms.count else { return false }
+                        let first = ms.base[ms.pos]
+                        if first == 0x6E {
+                            return ms.skipValue()
+                        }
+                        hasContent = true
+                        guard first == 0x5B else {
+                            return ms.skipValue()
+                        }
+                        return ms.scanArray { arrScanner in
+                            arrScanner.skipWhitespace()
+                            guard arrScanner.pos < arrScanner.count else { return false }
+                            guard arrScanner.base[arrScanner.pos] == 0x7B else {
+                                return arrScanner.skipValue()
+                            }
+                            var blockKind: BlockKind = .unknown
+                            var blockID: String?
+                            var isBash: Bool?
+                            var bashCommand: String?
+                            var toolUseID: String?
+                            var isError = false
+                            var deferredInputRange: (Int, Int)?
+
+                            let ok = arrScanner.scanObject { bKey, bs in
+                                if bKey.equals("type") {
+                                    let (valid, slice) = bs.readOptionalStringSlice()
+                                    guard valid else { return false }
+                                    if let slice {
+                                        if slice.equals("tool_use") {
+                                            blockKind = .toolUse
+                                        } else if slice.equals("tool_result") {
+                                            blockKind = .toolResult
+                                        } else {
+                                            blockKind = .other
+                                        }
+                                    }
+                                    return true
+                                }
+                                if blockKind == .other {
+                                    return bs.skipValue()
+                                }
+                                if bKey.equals("id") {
+                                    guard entryType != .user && blockKind != .toolResult else { return bs.skipValue() }
+                                    let (valid, value) = bs.readOptionalString()
+                                    guard valid else { return false }
+                                    blockID = value
+                                    return true
+                                }
+                                if bKey.equals("name") {
+                                    guard entryType != .user && blockKind != .toolResult else { return bs.skipValue() }
+                                    let (valid, slice) = bs.readOptionalStringSlice()
+                                    guard valid else { return false }
+                                    if let slice {
+                                        isBash = slice.equals("Bash")
+                                    }
+                                    return true
+                                }
+                                if bKey.equals("tool_use_id") {
+                                    guard entryType != .assistant && blockKind != .toolUse else { return bs.skipValue() }
+                                    let (valid, value) = bs.readOptionalString()
+                                    guard valid else { return false }
+                                    toolUseID = value
+                                    return true
+                                }
+                                if bKey.equals("is_error") {
+                                    guard entryType != .assistant && blockKind != .toolUse else { return bs.skipValue() }
+                                    let (valid, value) = bs.readOptionalBool()
+                                    guard valid else { return false }
+                                    if let value { isError = value }
+                                    return true
+                                }
+                                if bKey.equals("input") {
+                                    guard entryType != .user && blockKind != .toolResult && isBash != false else {
+                                        return bs.skipValue()
+                                    }
+                                    bs.skipWhitespace()
+                                    guard bs.pos < bs.count else { return false }
+                                    guard bs.base[bs.pos] == 0x7B else { return bs.skipValue() }
+                                    if isBash == true {
+                                        return bs.scanObject { iKey, ins in
+                                            if iKey.equals("command") {
+                                                let (valid, value) = ins.readOptionalString()
+                                                guard valid else { return false }
+                                                bashCommand = value
+                                                return true
+                                            }
+                                            return ins.skipValue()
+                                        }
+                                    } else {
+                                        let start = bs.pos
+                                        guard bs.skipValue() else { return false }
+                                        deferredInputRange = (start, bs.pos)
+                                        return true
+                                    }
+                                }
+                                return bs.skipValue()
+                            }
+                            guard ok else { return false }
+                            if blockKind == .toolResult {
+                                hasToolResult = true
+                                if let toolUseID {
+                                    toolResults.append((toolUseID, isError))
+                                }
+                            } else if blockKind == .toolUse, let blockID {
+                                if isBash == true && bashCommand == nil, let (inStart, inEnd) = deferredInputRange {
+                                    var sub = UTF8JSONScanner(base: arrScanner.base, start: inStart, end: inEnd)
+                                    _ = sub.scanObject { iKey, ins in
+                                        if iKey.equals("command") {
+                                            let (valid, value) = ins.readOptionalString()
+                                            guard valid else { return false }
+                                            bashCommand = value
+                                            return true
+                                        }
+                                        return ins.skipValue()
+                                    }
+                                }
+                                toolUses.append((blockID, isBash == true, bashCommand))
+                            }
+                            return true
+                        }
+                    }
+                    return ms.skipValue()
+                }
+            }
+            return s.skipValue()
+        }
+
+        if ignoreLine || !parsed || !scanner.isAtEnd() { return }
+        guard let timestamp else { return }
+
+        switch entryType {
+        case .user:
+            guard !isMeta, !isCompactSummary, hasMessage, hasContent else { return }
+            if !hasToolResult {
+                let id: String
+                if let uuid = uuidSlice?.decodeString() {
+                    id = uuid
+                } else {
+                    let sid = sessionIDSlice?.decodeString() ?? ""
+                    id = "\(sid):\(byteOffset)"
+                }
+                turn = Turn(id: id, startOffset: byteOffset)
+            } else {
+                for result in toolResults {
+                    toolResultErrors[result.id] = result.isError
+                }
+            }
+            lastRequest = (byteOffset, timestamp)
+        case .assistant:
+            guard hasMessage,
+                  let responseID = messageIDSlice?.decodeString(),
+                  let model = modelSlice?.decodeString(),
+                  model != Self.syntheticModel,
+                  let sessionID = sessionIDSlice?.decodeString() else { return }
+            let projectKey = cwdSlice.flatMap { projectKey(for: $0) }
+
+            var state: ResponseState
+            if let existing = responses[responseID] {
+                state = existing
+            } else {
+                let turnID = openTurn(responseID: responseID, at: byteOffset)
+                let turnStart = turn?.startOffset ?? byteOffset
+                let requestedAt = lastRequest.flatMap { $0.offset >= turnStart ? $0.timestamp : nil }
+                state = ResponseState(sessionID: sessionID, turnID: turnID, model: model, projectKey: projectKey,
+                                      requestedAt: requestedAt, completedAt: timestamp)
+                responseOrder.append(responseID)
+            }
+            state.completedAt = timestamp
+            if hasOutputTokens { state.maxOutputTokens = max(state.maxOutputTokens ?? 0, outputTokens) }
+            if hasThinkingTokens { state.maxThinkingTokens = max(state.maxThinkingTokens ?? 0, thinkingTokens) }
+            for toolUse in toolUses {
+                guard state.toolUseIDs.insert(toolUse.id).inserted else { continue }
+                if toolUse.isBash, let command = toolUse.command, commandIDs.insert(toolUse.id).inserted {
+                    commands.append(CommandState(id: toolUse.id, responseID: responseID, sessionID: sessionID,
+                                                 model: model, projectKey: projectKey, executedAt: timestamp,
+                                                 command: command))
+                }
+            }
+            if let stopReasonSlice {
+                if hasOutputTokens { state.hasFinalUsage = true }
+                if stopReasonSlice.equals("end_turn"), turn?.id == state.turnID { turn?.closedAtOffset = byteOffset }
+            }
+            responses[responseID] = state
+        case .unknown:
+            return
         }
     }
 
@@ -51,57 +403,6 @@ public struct ClaudeLogParser: Sendable {
                               resumeByteOffset: turn?.startOffset ?? endOfInput)
     }
 
-    private mutating func consumeUser(_ entry: LogLine, at byteOffset: Int64, timestamp: Date) {
-        guard entry.isMeta != true, entry.isCompactSummary != true,
-              let content = entry.message?.content else { return }
-        let toolResults = content.blocks.filter { $0.type == "tool_result" }
-        if toolResults.isEmpty {
-            turn = Turn(id: entry.uuid ?? "\(entry.sessionId ?? ""):\(byteOffset)", startOffset: byteOffset)
-        } else {
-            for result in toolResults {
-                guard let id = result.toolUseID else { continue }
-                toolResultErrors[id] = result.isError ?? false
-            }
-        }
-        lastRequest = (byteOffset, timestamp)
-    }
-
-    private mutating func consumeAssistant(_ entry: LogLine, at byteOffset: Int64, timestamp: Date) {
-        guard let message = entry.message, let responseID = message.id, let model = message.model,
-              model != Self.syntheticModel, let sessionID = entry.sessionId else { return }
-        let projectKey = entry.cwd.map { projectKey(for: $0) }
-
-        var state: ResponseState
-        if let existing = responses[responseID] {
-            state = existing
-        } else {
-            let turnID = openTurn(responseID: responseID, at: byteOffset)
-            let turnStart = turn?.startOffset ?? byteOffset
-            let requestedAt = lastRequest.flatMap { $0.offset >= turnStart ? $0.timestamp : nil }
-            state = ResponseState(sessionID: sessionID, turnID: turnID, model: model, projectKey: projectKey,
-                                  requestedAt: requestedAt, completedAt: timestamp)
-            responseOrder.append(responseID)
-        }
-        state.completedAt = timestamp
-        if let usage = message.usage {
-            if let output = usage.outputTokens { state.maxOutputTokens = max(state.maxOutputTokens ?? 0, output) }
-            if let thinking = usage.thinkingTokens { state.maxThinkingTokens = max(state.maxThinkingTokens ?? 0, thinking) }
-        }
-        for block in message.content?.blocks ?? [] where block.type == "tool_use" {
-            guard let toolUseID = block.id, state.toolUseIDs.insert(toolUseID).inserted else { continue }
-            if block.name == "Bash", let command = block.command, commandIDs.insert(toolUseID).inserted {
-                commands.append(CommandState(id: toolUseID, responseID: responseID, sessionID: sessionID,
-                                             model: model, projectKey: projectKey, executedAt: timestamp,
-                                             command: command))
-            }
-        }
-        if let stopReason = message.stopReason {
-            if message.usage?.outputTokens != nil { state.hasFinalUsage = true }
-            if stopReason == "end_turn", turn?.id == state.turnID { turn?.closedAtOffset = byteOffset }
-        }
-        responses[responseID] = state
-    }
-
     private mutating func openTurn(responseID: String, at byteOffset: Int64) -> String {
         if let turn, turn.closedAtOffset == nil { return turn.id }
         var startOffset = byteOffset
@@ -110,7 +411,25 @@ public struct ClaudeLogParser: Sendable {
         return responseID
     }
 
-    private mutating func projectKey(for workingDirectory: String) -> String {
+    private mutating func projectKey(for slice: UTF8Slice) -> String? {
+        if !slice.hasEscape {
+            if let lastProjectKey, slice.equalsBytes(lastCwdBytes) {
+                return lastProjectKey
+            }
+            guard let workingDirectory = slice.decodeString() else { return nil }
+            let key: String
+            if let existing = projectKeys[workingDirectory] {
+                key = existing
+            } else {
+                key = ProjectKey.make(workingDirectoryUTF8: slice.rawBuffer, salt: projectKeySalt)
+                projectKeys[workingDirectory] = key
+            }
+            lastCwdBytes.removeAll(keepingCapacity: true)
+            lastCwdBytes.append(contentsOf: slice.rawBuffer)
+            lastProjectKey = key
+            return key
+        }
+        guard let workingDirectory = slice.decodeString() else { return nil }
         if let key = projectKeys[workingDirectory] { return key }
         let key = ProjectKey.make(workingDirectory: workingDirectory, salt: projectKeySalt)
         projectKeys[workingDirectory] = key
@@ -125,6 +444,19 @@ public struct ClaudeLogParser: Sendable {
         }
         return try? Date(text, strategy: Date.ISO8601FormatStyle())
     }
+}
+
+private enum EntryType {
+    case unknown
+    case user
+    case assistant
+}
+
+private enum BlockKind {
+    case unknown
+    case toolUse
+    case toolResult
+    case other
 }
 
 private struct Turn: Sendable {
@@ -154,120 +486,4 @@ private struct CommandState: Sendable {
     let projectKey: String?
     let executedAt: Date
     let command: String
-}
-
-// MARK: - Log line shape
-
-private struct LogLine: Decodable {
-    let type: String?
-    let uuid: String?
-    let timestamp: String?
-    let sessionId: String?
-    let cwd: String?
-    let isMeta: Bool?
-    let isCompactSummary: Bool?
-    let message: LogMessage?
-
-    private enum CodingKeys: String, CodingKey {
-        case type, uuid, timestamp, sessionId, cwd, isMeta, isCompactSummary, message
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        type = container.lenient(String.self, .type)
-        uuid = container.lenient(String.self, .uuid)
-        timestamp = container.lenient(String.self, .timestamp)
-        sessionId = container.lenient(String.self, .sessionId)
-        cwd = container.lenient(String.self, .cwd)
-        isMeta = container.lenient(Bool.self, .isMeta)
-        isCompactSummary = container.lenient(Bool.self, .isCompactSummary)
-        message = container.lenient(LogMessage.self, .message)
-    }
-}
-
-private struct LogMessage: Decodable {
-    let id: String?
-    let model: String?
-    let stopReason: String?
-    let usage: LogUsage?
-    let content: LogContent?
-
-    private enum CodingKeys: String, CodingKey {
-        case id, model, usage, content
-        case stopReason = "stop_reason"
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = container.lenient(String.self, .id)
-        model = container.lenient(String.self, .model)
-        stopReason = container.lenient(String.self, .stopReason)
-        usage = container.lenient(LogUsage.self, .usage)
-        content = container.lenient(LogContent.self, .content)
-    }
-}
-
-private struct LogUsage: Decodable {
-    let outputTokens: Int?
-    let thinkingTokens: Int?
-
-    private enum CodingKeys: String, CodingKey {
-        case outputTokens = "output_tokens"
-        case outputTokensDetails = "output_tokens_details"
-    }
-
-    private enum DetailKeys: String, CodingKey {
-        case thinkingTokens = "thinking_tokens"
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        outputTokens = container.lenient(Int.self, .outputTokens)
-        let details = try? container.nestedContainer(keyedBy: DetailKeys.self, forKey: .outputTokensDetails)
-        thinkingTokens = details?.lenient(Int.self, .thinkingTokens)
-    }
-}
-
-private struct LogContent: Decodable {
-    let blocks: [LogContentBlock]
-
-    init(from decoder: any Decoder) throws {
-        blocks = (try? decoder.singleValueContainer().decode([LogContentBlock].self)) ?? []
-    }
-}
-
-private struct LogContentBlock: Decodable {
-    let type: String?
-    let id: String?
-    let name: String?
-    let command: String?
-    let toolUseID: String?
-    let isError: Bool?
-
-    private enum CodingKeys: String, CodingKey {
-        case type, id, name, input
-        case toolUseID = "tool_use_id"
-        case isError = "is_error"
-    }
-
-    private enum InputKeys: String, CodingKey {
-        case command
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try? decoder.container(keyedBy: CodingKeys.self)
-        type = container?.lenient(String.self, .type)
-        id = container?.lenient(String.self, .id)
-        name = container?.lenient(String.self, .name)
-        toolUseID = container?.lenient(String.self, .toolUseID)
-        isError = container?.lenient(Bool.self, .isError)
-        let input = try? container?.nestedContainer(keyedBy: InputKeys.self, forKey: .input)
-        command = input?.lenient(String.self, .command)
-    }
-}
-
-private extension KeyedDecodingContainer {
-    func lenient<Value: Decodable>(_ type: Value.Type, _ key: Key) -> Value? {
-        (try? decodeIfPresent(type, forKey: key)) ?? nil
-    }
 }
