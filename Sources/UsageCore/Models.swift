@@ -88,16 +88,21 @@ public struct LocalAccountDiscovery: Sendable, Equatable {
     public let antigravityDefaultDirectoryExists: Bool
     public let antigravityDefaultAlreadyImported: Bool
     public let antigravityDefaultPath: String
+    public let antigravityLocalEmail: String?
+    public let antigravityHasLiveToken: Bool
 
     public init(codexExecutableAvailable: Bool, codexCurrentLogin: CodexCurrentLogin?,
                 codexDefaultAlreadyImported: Bool, antigravityDefaultDirectoryExists: Bool,
-                antigravityDefaultAlreadyImported: Bool, antigravityDefaultPath: String) {
+                antigravityDefaultAlreadyImported: Bool, antigravityDefaultPath: String,
+                antigravityLocalEmail: String? = nil, antigravityHasLiveToken: Bool = false) {
         self.codexExecutableAvailable = codexExecutableAvailable
         self.codexCurrentLogin = codexCurrentLogin
         self.codexDefaultAlreadyImported = codexDefaultAlreadyImported
         self.antigravityDefaultDirectoryExists = antigravityDefaultDirectoryExists
         self.antigravityDefaultAlreadyImported = antigravityDefaultAlreadyImported
         self.antigravityDefaultPath = antigravityDefaultPath
+        self.antigravityLocalEmail = antigravityLocalEmail
+        self.antigravityHasLiveToken = antigravityHasLiveToken
     }
 }
 

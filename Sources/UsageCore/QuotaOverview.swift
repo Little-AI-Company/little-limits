@@ -28,6 +28,10 @@ extension UsageWindow {
         }
     }
 
+    public var isGeneralQuota: Bool {
+        role == .session || role == .weekly || id == "gemini-quota"
+    }
+
     public var durationMinutes: Int? {
         if let windowDurationMinutes, windowDurationMinutes > 0 { return windowDurationMinutes }
         if id == "five_hour" { return 300 }
@@ -195,7 +199,7 @@ public enum AccountUsability: Equatable, Sendable {
 
     public init(snapshot: AccountSnapshot?, now: Date) {
         guard let snapshot, snapshot.isFresh(at: now) else { self = .unknown; return }
-        let windows = snapshot.currentWindows.filter { $0.role == .session || $0.role == .weekly }
+        let windows = snapshot.currentWindows.filter(\.isGeneralQuota)
         guard !windows.contains(where: { $0.resetsAt.map { $0 <= now } == true }) else { self = .unknown; return }
         self.init(readings: windows.map { (percentLeft: $0.utilizationPercent.map { 100 - $0 }, resetsAt: $0.resetsAt) })
     }

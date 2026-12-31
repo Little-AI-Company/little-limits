@@ -35,7 +35,7 @@ public enum AccountQuotaSummary: Sendable, Equatable {
 
     private static func generalMeasuredWindows(_ snapshot: AccountSnapshot) -> [(remainingPercent: Double, window: UsageWindow)] {
         snapshot.currentWindows.compactMap { window in
-            guard window.role == .session || window.role == .weekly,
+            guard window.isGeneralQuota,
                   let used = window.utilizationPercent, used.isFinite else { return nil }
             return (100 - used, window)
         }
@@ -71,7 +71,7 @@ public enum AccountQuotaSummary: Sendable, Equatable {
 extension AccountSnapshot {
     public var generalWindowsOnly: AccountSnapshot {
         AccountSnapshot(profileID: profileID, fetchedAt: fetchedAt,
-                        windows: windows.filter { $0.role == .session || $0.role == .weekly }, state: state)
+                        windows: windows.filter(\.isGeneralQuota), state: state)
     }
 }
 
