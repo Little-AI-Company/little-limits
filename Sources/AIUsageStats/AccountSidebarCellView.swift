@@ -259,6 +259,12 @@ final class SidebarRowView: NSTableRowView {
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
+    override var isSelected: Bool {
+        didSet {
+            if isSelected != oldValue { needsDisplay = true }
+        }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         isHovered = false
@@ -294,7 +300,14 @@ final class SidebarRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
-        guard isHoverable, isHovered, !isSelected else { return }
+        if isSelected {
+            BrandPalette.selectedContentBackground.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: Self.selectionInset, dy: 0),
+                         xRadius: Self.selectionCornerRadius,
+                         yRadius: Self.selectionCornerRadius).fill()
+            return
+        }
+        guard isHoverable, isHovered else { return }
         BrandPalette.selectedContentBackground.withAlphaComponent(0.5).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: Self.selectionInset, dy: 0),
                      xRadius: Self.selectionCornerRadius,

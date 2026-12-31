@@ -140,6 +140,7 @@ final class AccountsWindowController: NSWindowController, NSTableViewDataSource,
         table.dataSource = self
         table.delegate = self
         table.style = .sourceList
+        table.selectionHighlightStyle = .none
         table.backgroundColor = .clear
         table.rowSizeStyle = .default
         table.allowsEmptySelection = true
