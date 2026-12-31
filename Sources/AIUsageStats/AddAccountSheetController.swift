@@ -16,6 +16,7 @@ final class AddAccountSheetController: NSWindowController {
     private var localDiscovery: LocalAccountDiscovery?
     private var useCurrentCodexLogin = true
     private var googleDirectory: URL = AntigravityCaptureInstallation.defaultConfigurationURL
+    private var hasCustomGoogleDirectory = false
 
     private let choiceButtons: [ProviderChoiceButton]
     private var selectedProvider: Provider
@@ -59,6 +60,9 @@ final class AddAccountSheetController: NSWindowController {
         self.existingGooglePaths = existingGooglePaths
         self.localDiscovery = localDiscovery
         self.onRefreshDiscovery = onRefreshDiscovery
+        if let discovery = localDiscovery, discovery.antigravityHasLiveToken {
+            googleDirectory = URL(fileURLWithPath: discovery.antigravityDefaultPath, isDirectory: true)
+        }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth + Self.margin * 2, height: 220),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Add Account"
@@ -234,6 +238,9 @@ final class AddAccountSheetController: NSWindowController {
 
     func updateDiscovery(_ discovery: LocalAccountDiscovery?) {
         localDiscovery = discovery
+        if !hasCustomGoogleDirectory, let discovery, discovery.antigravityHasLiveToken {
+            googleDirectory = URL(fileURLWithPath: discovery.antigravityDefaultPath, isDirectory: true)
+        }
         updateBody()
     }
 
@@ -336,8 +343,15 @@ final class AddAccountSheetController: NSWindowController {
                 explanation.stringValue = "This folder is already connected. Choose another one."
                 explanation.textColor = BrandPalette.destructive
                 proceedButton.isEnabled = false
+            } else if let discovery = localDiscovery, discovery.antigravityHasLiveToken,
+                      !hasCustomGoogleDirectory || normalizedGoogleDirectoryPath == URL(fileURLWithPath: discovery.antigravityDefaultPath).standardizedFileURL.resolvingSymlinksInPath().path {
+                if let email = discovery.antigravityLocalEmail {
+                    explanation.stringValue = "Found your Antigravity sign-in (\(email)) on this Mac. Little Limits will check your live limits without changing your sign-in."
+                } else {
+                    explanation.stringValue = "Found an Antigravity sign-in on this Mac. Little Limits will check your live limits without changing your sign-in."
+                }
             } else {
-                explanation.stringValue = "Little Limits reads what Antigravity shares on this Mac. Your Google sign-in is never touched."
+                explanation.stringValue = "Little Limits reads live Antigravity limits on this Mac. Your Google sign-in is never touched."
             }
             explanation.isHidden = false
             proceedButton.title = "Add Account"
@@ -408,6 +422,7 @@ final class AddAccountSheetController: NSWindowController {
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
+                self?.hasCustomGoogleDirectory = true
                 self?.googleDirectory = url
                 self?.updateBody()
             }
