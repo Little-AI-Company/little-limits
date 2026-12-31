@@ -96,13 +96,13 @@
   "fill-specializations": [
     {
       "value": {
-        "solid": "srgb:0.96471,0.92549,0.77647,1"
+        "solid": "srgb:1,0.97255,0.92549,1"
       }
     },
     {
       "appearance": "dark",
       "value": {
-        "solid": "srgb:0.16863,0.16471,0.15686,1"
+        "solid": "srgb:0.09020,0.07451,0.14118,1"
       }
     }
   ]

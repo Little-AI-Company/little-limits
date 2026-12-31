@@ -1,60 +1,43 @@
 # Little Limits brand
 
-Little Limits is part of the little family, next to Little Worker, [Little Mac Stats](https://github.com/Little-AI-Company/little-mac-stats) and Little Logbook. Each product is a small character whose head is an everyday object, in a black hoodie, on a soft pastel circle over warm paper. Little Worker's Lou has a TV head on sand. Little Mac Stats has a meter head on lavender. Little Limits has a honey box head like Lou's TV, with a small dial on top whose needle points near empty, on butter yellow: a little is left.
+The Little Limits mascot is a plush pocket gauge. Its honey knit rim, cream fleece face, bead eyes, rosy cheeks and stitched smile follow Cosette’s plush illustrations. The coral needle points to the low end of the dial.
 
-![The five concepts: gauge with the needle up, gauge with the needle low, battery, hourglass, and measuring cup, each as an icon, at 64, 32, and 16 px, and as a banner](concepts/contact-sheet.png)
+## App icons
 
-## The character
+The four 1024 px PNGs in `app-icon/artwork/` extend to all four edges. Paper fades from cream (#FFF8EC) to butter (#F7E8C8). Night fades from plum (#221D34) to deep indigo (#171324). Both use the same gauge. The small versions use three thick ticks, larger eyes and a bolder smile for 16 and 32 px.
 
-Redrawn on November 17, 2026. Parker found the November 2 drawing ugly, and Cmd-Tab showed dead white space round the app icon, so the character was redrawn from an approved sketch as a sister of Lou and the app icon was made full bleed. The earlier drawings are in git history. `character/limits-character-sheet.png` is the model sheet: turnaround, colours, eight expressions and six poses.
+- Icon Composer uses `paper.png` and `night.png` as `limits.png` and `limits-dark.png` in `Resources/AppIcon.icon/Assets/`. The high-contrast grayscale copy of Night is `limits-tinted.png`.
+- Run `scripts/compose_icon_master.sh` on each artwork file to make the masked master of the same name in `app-icon/`. Copy the Paper master to `assets/app-icon.png`. Run `scripts/create_app_icon.sh` with the two Night masters to make `Resources/AppIconNight.icns`.
 
-- A chunky rounded box head like Lou's TV, in honey yellow with its depth showing on the left, holding a cream face plate with rounded corners.
-- On top, where Lou has antennas, a small half-round dial: cream face, black rim, five short ticks, a coral low end on the left, and a short black needle on a round hub at the bottom middle, pointing down and to the left at the coral end.
-- Small solid black oval eyes with no highlight, soft pink blush, a small calm smile.
-- A black hoodie with the hood behind the neck and two cream drawstrings, puffy white gloves, and white sneakers when the feet show.
-- Lou's hand: confident dark line art (about #111) with soft painted shading, and a thin line of Paper round the figure. No gloss, glow, sparkles or text.
+## Character
 
-The banner, social preview and lockups still show the November 2 character. They need new art drawn round the existing lettering.
+The built-in image generator made the gauge, small gauge, waving mascot and blank face. ImageMagick composed the backgrounds and stripped metadata. Both character PNGs in `character/` are 1024 px with transparent backgrounds. The app copies live in `Sources/AIUsageStats/Resources/Character/`.
 
-## Palette
+- `plush-mascot.png` is the waving character, 512 px in the app.
+- `gauge-head-blank.png` is the loading face, 384 px in the app. The Models page draws the eyes and coral needle. Reduce Motion holds the needle at the low end.
+
+The banner, social preview, lockups, character sheet, wave and concepts show earlier designs. The wordmark is raster art. Crop or scale the lockup or banner to reuse the lettering.
+
+## Website and earlier artwork
 
 | Name | Hex | Use |
 | --- | --- | --- |
 | Paper | #FBFAF7 | Light ground: banner, website, the thin line round the figure |
 | Night | #1E1E1E | Dark ground: dark lockup, website dark mode |
-| Butter | #F6ECC6 | Ground of the Paper app icon, to every edge |
-| Honey circle | #F2D98A | The circle behind the character on the Paper icon |
-| Honey | #E2AE3C | The box head |
-| Face plate | #FFF9F0 | The face plate and the dial face |
-| Coral | #E8907A | The low end of the dial |
-| Night icon | #2B2A28 | Ground of the Night app icon, with the muted circle #5A4A26 |
 | Butter accent | #F4DC8A | Website buttons and the gauge arc |
 | Accent ink | #7A5600 | Website links and focus on Paper (6.4:1) |
 | Ink | #0B0B0B | Words on Paper |
-| Character ink | #121312 | The needle, hub and eyes the app draws on the loading picture |
 | Off-white | #F4F1EA | Words on Night |
-
-## Files
 
 | File | What it is |
 | --- | --- |
-| `character/limits-character-sheet.png` | The model sheet, 1536 x 1024. Every other picture is drawn from it |
-| `app-icon/artwork/paper.png` | The app icon art, 1024 px and full bleed: the character from the chest up on the honey circle, butter to every edge. It is `Resources/AppIcon.icon/Assets/limits.png` |
-| `app-icon/artwork/night.png` | The same drawing on #2B2A28 with the muted circle. It is `Resources/AppIcon.icon/Assets/limits-dark.png`; `limits-tinted.png` is a gray copy of it |
-| `app-icon/artwork/paper-small.png` | The head alone with three bold ticks and a thick needle, for 16 and 32 px, on butter to every edge |
-| `app-icon/artwork/night-small.png` | `paper-small.png` with the butter ground replaced by #2B2A28 |
-| `app-icon/paper.png`, `paper-small.png`, `night.png`, `night-small.png` | The artwork masked to the macOS icon shape (an 824 px rounded square with a 185.4 px radius, centred in 1024 px, transparent outside, no shadow), made by `scripts/compose_icon_master.sh`. `night.png` and `night-small.png` make `Resources/AppIconNight.icns`. `../app-icon.png` is a copy of `paper.png` |
-| `character/gauge-head-blank.png` | The icon drawing with no needle, hub or eyes, lined up pixel for pixel with `artwork/paper.png`. The app crops it to the honey circle as `Sources/AIUsageStats/Resources/Character/gauge-head-blank.png` (384 px) and draws the needle, hub and eyes on it for the Models page loading animation |
 | `character/wave.png` | The whole character waving on its honey circle on Paper |
 | `banner.png` | README banner, 1536 x 768: the November 2 character waving on its butter circle, with the words below |
 | `social-preview.png` | 1280 x 640 copy of the banner, for GitHub and link previews |
 | `lockup/lockup-light.png`, `lockup-dark.png` | The November 2 icon drawing on its butter circle and the wordmark, 2000 x 500, on Paper and on Night |
 | `concepts/` | The five first-round concepts. The owner chose the gauge with the needle low |
-| `prompts/` | The exact prompts. `icon-redo-2026-11-17.md` made the current character, icons and loading picture. The others made the concepts, banner, social preview and lockups |
 
-The wordmark is raster art from Codex, not a font file. To make a new size, crop or scale the lockup or banner instead of typing it.
-
-## How it was made
+## Earlier designs
 
 ### November 17, 2026 redraw
 
